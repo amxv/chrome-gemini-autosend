@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(require('node:path').join(__dirname,'../content.js'),'utf8');
 const SECRET = 'abcdef0123456789abcdef0123456789';
-function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false, detachedTrigger=false, exposeEffort=false, wrongEffortOnClose=false, schemasAt=0, schemaCount=5}={}) {
-  let time=0, clicks=0, sends=[], warnings=[], modelActions=[], menuOpen=false, activeDevTab="Event log", sequence=[];
+function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false, detachedTrigger=false, exposeEffort=false, wrongEffortOnClose=false, mentionOffered=true, mentionWorks=true}={}) {
+  let time=0, clicks=0, sends=[], warnings=[], modelActions=[], menuOpen=false, mentionMenu=false, sequence=[];
   const dev=connector!==null;
   const url=new URL(`https://gemini.google.com/u/1/${dev?'devmode':'app'}?q=${encodeURIComponent(query)}&autosend=${SECRET}`);
   let dialog=dev && !selected;
@@ -12,7 +12,7 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
     constructor(label='', children=[]) { this.innerText=label;this.textContent=label;this.children=children;for(const c of children)c.parentElement=this; }
     getClientRects(){return [1]}; getBoundingClientRect(){return {top:40}}; getAttribute(){return null}; closest(){return null}; contains(other){return this.children.includes(other)}; querySelectorAll(){return []}; focus(){}; dispatchEvent(){};
   }
-  class TextArea extends El {get value(){return draft} set value(v){draft=v;sequence.push("fill")}}
+  class TextArea extends El {get value(){return draft} set value(v){draft=v;sequence.push("fill");if(v==="@Clodex")mentionMenu=mentionOffered}}
   const title=new El('Developer Mode'), selection=new El(), option=new El(offered), heading=new El('Choose an app');
   Object.defineProperty(selection,'innerText',{get(){return selected || ''}});
   const header=new El('',[title,selection]);
@@ -34,13 +34,11 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   high.click=()=>{modelActions.push('High');sequence.push('High');if(reasoningWorks){reasoning=wrongEffortOnClose?'Low':'High';if(closeOnChoice)menuOpen=false}};
   const modelMenu=new El('',[neon,high,medium]);modelMenu.querySelectorAll=()=>[neon,high,medium];
   const wrapper=new El('',[prompt,send,trigger]);wrapper.querySelectorAll=selector=>selector.startsWith('button,')?(hideModel||detachedTrigger?[]:[trigger]):canSend?[send]:[];
-  const schemasTab=new El("Tool schemas"), eventTab=new El("Event log"), schemaStatus=new El();
-  schemasTab.click=()=>{activeDevTab="Tool schemas";sequence.push("schemas")};
-  eventTab.click=()=>{activeDevTab="Event log";sequence.push("event-log")};
-  Object.defineProperty(schemaStatus,'innerText',{get(){return "Live schema "+(time>=schemasAt?schemaCount:0)+" / "+schemaCount+" tools"}});
+  const mentionOption=new El("Clodex"), mentionOverlay=new El("",[mentionOption]);
+  mentionOption.click=()=>{sequence.push("mention-picked");if(mentionWorks){draft="Clodex ";mentionMenu=false}else{draft="";mentionMenu=false}};
+  mentionOverlay.querySelectorAll=selector=>selector.startsWith('button,')?[mentionOption]:[];
   const document={querySelectorAll(selector){
-    if(selector.startsWith('button,') && selector.includes('[role="tab"]'))return dev?[schemasTab,eventTab]:[];
-    if(selector==='div,span,p,small,[role=status]')return dev&&activeDevTab==="Tool schemas"?[schemaStatus]:[];
+    if(selector.startsWith('[role="listbox"]'))return mentionMenu?[mentionOverlay]:[];
     if(selector.startsWith('button,') && detachedTrigger)return [trigger];
     if(selector.startsWith('[role="menu"]'))return menuOpen?[modelMenu]:[];
     if(selector.startsWith('[role="dialog"]'))return dialog?[modal]:[];
@@ -81,6 +79,7 @@ test('explicit Neon Medium label after selection avoids reopening',async()=>{con
 test('does not send when collapsed composer contradicts clicked effort',async()=>{const p=page({connector:null,model:'Neon',exposeEffort:true,wrongEffortOnClose:true});await p.execute();assert.equal(p.sends.length,0);assert.deepEqual(p.modelActions,['menu','Medium'])});
 test('switching from Hydrogen still reopens if selecting Neon closes the menu',async()=>{const p=page({connector:null,model:'Hydrogen'});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium');assert.deepEqual(p.modelActions,['menu','Neon','menu','Medium'])});
 
-test('connector waits for full live schemas, then model, then draft and send',async()=>{const p=page({schemasAt:6000});await p.execute();assert.deepEqual(p.sequence,['schemas','event-log','High','fill','send']);assert.ok(p.sends[0].at>=7500)});
-test('connector refuses to send if no live tools are discovered',async()=>{const p=page({schemaCount:0});await p.execute();assert.equal(p.sends.length,0);assert.equal(p.getDraft(),'');assert.deepEqual(p.sequence,['schemas'])});
-test('normal Gemini never opens developer schema tabs',async()=>{const p=page({connector:null});await p.execute();assert.deepEqual(p.sequence,['fill','send'])});
+test('Clodex selects actual mention before appending the original query',async()=>{const p=page();await p.execute();assert.deepEqual(p.sequence,['High','fill','mention-picked','fill','send']);assert.equal(p.sends[0]?.draft,'Clodex  hello')});
+test('Clodex tries exact literal @Clodex when no mention picker is offered',async()=>{const p=page({mentionOffered:false});await p.execute();assert.equal(p.sends[0]?.draft,'@Clodex hello');assert.ok(!p.sequence.includes('mention-picked'))});
+test('Clodex does not send if the selected mention disappears',async()=>{const p=page({mentionWorks:false});await p.execute();assert.equal(p.sends.length,0)});
+test('normal Gemini keeps original prompt without a mention',async()=>{const p=page({connector:null});await p.execute();assert.deepEqual(p.sequence,['fill','send']);assert.equal(p.sends[0].draft,'hello')});

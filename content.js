@@ -236,53 +236,67 @@
     }
     return false;
   }
-  // Developer Mode selecting an app and attaching its tools to a prompt
-  // are not necessarily synchronous. Inspect the actual live schema panel,
-  // not just the connector label, before filling the first prompt.
-  const CONNECTOR_SETTLE_MS = 3000;
-  const SCHEMA_SETTLE_MS = 1500;
-  function devTab(label) {
-    const controls = exact(document, CONTROL + ', [role="tab"]', label).filter(enabled);
-    if (controls.length) return unique(controls.filter(el => !controls.some(other => other !== el && el.contains(other))));
-    const labels = exact(document, "span,div", label).filter(el => ![...el.children].some(child => text(child) === label));
-    const leaf = unique(labels);
-    for (let el = leaf, depth = 0; el && depth < 4; el = el.parentElement, depth++) {
-      if (enabled(el) && getComputedStyle(el).cursor === "pointer") return el;
+  // A Developer Mode selection does not guarantee per-prompt tool routing.
+  // For Clodex, explicitly invoke the composer app mention as well.
+  function clodexMentionOption() {
+    const roots = [...document.querySelectorAll('[role="listbox"], [role="menu"], .cdk-overlay-pane, [popover], [role="dialog"]')]
+      .filter(el => visible(el) && !exact(el, 'h1,h2,h3,[role="heading"],div,span', "Choose an app").length);
+    const candidates = [...new Set(roots.flatMap(root => [...root.querySelectorAll(CONTROL + ', [role="menuitemradio"]')]))]
+      .filter(el => enabled(el) && (appName(el) === "Clodex" || text(el) === "@Clodex"));
+    return unique(candidates.filter(el => !candidates.some(other => other !== el && el.contains(other))));
+  }
+  function mentionTail(value, picked) {
+    const prefix = picked ? /^@?Clodex(?=$|[\s\u200b\u200c\ufeff])/i : /^@Clodex(?=$|[\s\u200b\u200c\ufeff])/i;
+    if (!prefix.test(value)) return null;
+    return value.replace(prefix, "").replace(/^[\s\u200b\u200c\ufeff]+/, "");
+  }
+  function appendPrompt(el, suffix) {
+    el.focus();
+    if (el instanceof HTMLTextAreaElement) {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(el, el.value + suffix);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
     }
-    return null;
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    // Do not replace the editor contents: that would destroy the app chip.
+    if (!document.execCommand("insertText", false, suffix)) {
+      throw new Error("Could not append to mention");
+    }
   }
-  function liveSchemaCount() {
-    const labels = [...document.querySelectorAll("div,span,p,small,[role=status]")]
-      .filter(el => visible(el) && /^Live schema\s+\d+\s*\/\s*\d+\s+tools?$/i.test(text(el)));
-    const counts = new Set(labels.map(el => {
-      const [, loaded, total] = text(el).match(/(\d+)\s*\/\s*(\d+)/);
-      return Number(loaded) > 0 && Number(loaded) === Number(total) ? Number(loaded) : 0;
-    }));
-    return counts.size === 1 ? [...counts][0] : 0;
-  }
-  async function waitForConnectorSchemas(connector, deadline, report) {
-    let opened = false, readyAt = null;
-    while (Date.now() < deadline && selectedApp() === connector) {
-      const count = liveSchemaCount();
-      if (count > 0) {
-        if (readyAt === null) readyAt = Date.now();
-        report("waiting-for-schema-settle");
-        if (Date.now() - readyAt >= SCHEMA_SETTLE_MS) {
-          const eventLog = devTab("Event log");
-          if (!eventLog) { report("event-log-tab-not-found"); return false; }
-          eventLog.click();
-          report("connector-schemas-ready");
-          return true;
-        }
-      } else {
-        readyAt = null;
-        const schemas = devTab("Tool schemas");
-        report("waiting-for-live-schemas");
-        if (schemas && !opened) { opened = true; schemas.click(); }
+  async function composeClodex(query, deadline) {
+    let prompt = composer();
+    if (!prompt || !["", query].includes(promptText(prompt))) return null;
+    report("typing-clodex-mention");
+    insert(prompt, "@Clodex");
+    const until = Math.min(deadline, Date.now() + 2000);
+    let picked = false;
+    while (Date.now() < until && contextReady("Clodex")) {
+      const option = clodexMentionOption();
+      if (option) {
+        option.click();
+        picked = true;
+        report("clodex-mention-selected");
+        await sleep(250);
+        break;
       }
-      await sleep(150);
+      await sleep(100);
     }
-    return false;
+    if (!contextReady("Clodex")) return null;
+    prompt = composer();
+    if (!prompt || mentionTail(promptText(prompt), picked) !== "") return null;
+    if (!picked) {
+      // The user explicitly requested testing a text @mention too. If
+      // Gemini exposes no autocomplete, send the exact literal prefix.
+      report("clodex-mention-text-only");
+    }
+    appendPrompt(prompt, " " + query);
+    await sleep(150);
+    return { picked };
   }
   function contextReady(connector) {
     return connector ? selectedApp() === connector :
@@ -309,31 +323,22 @@
   }
   async function run({ query, connector }) {
     const effort = connector === "Clodex" ? "High" : connector === null ? "Medium" : null;
-    const deadline = Date.now() + (connector ? 45000 : 25000);
-    let selectedAt = null, clickedPicker = false, inserted = false, modelReady = false, schemasReady = false;
+    const deadline = Date.now() + 25000;
+    let selectedAt = null, clickedPicker = false, inserted = false, modelReady = false, mention = null;
     while (Date.now() < deadline) {
       if (connector) {
         if (selectedApp() !== connector) {
           report("waiting-for-connector");
           selectedAt = null;
           modelReady = false;
-          schemasReady = false;
+          if (mention) break;
           const dialog = picker();
           const option = dialog && pickerOption(dialog, connector);
           if (option && !clickedPicker) { clickedPicker = true; option.click(); }
           await sleep(150); continue;
         }
         if (selectedAt === null) selectedAt = Date.now();
-        if (Date.now() - selectedAt < CONNECTOR_SETTLE_MS) {
-          report("waiting-for-connector-settle");
-          await sleep(150); continue;
-        }
-        if (!schemasReady) {
-          if (!await waitForConnectorSchemas(connector, deadline, report)) break;
-          schemasReady = true;
-          await sleep(300);
-          continue;
-        }
+        if (Date.now() - selectedAt < 800) { await sleep(150); continue; }
       } else if (!contextReady(connector)) {
         report("waiting-for-normal-chat");
         modelReady = false;
@@ -342,12 +347,20 @@
       const prompt = composer();
       if (!prompt) { report("composer-not-found"); await sleep(150); continue; }
       const current = promptText(prompt);
-      if (current && current !== query) { report("different-draft"); break; }
+      const matches = value => connector === "Clodex" && mention
+        ? mentionTail(value, mention.picked) === query : value === query;
+      if (current && !matches(current)) { report("different-draft"); break; }
       // In Developer Mode match the successful manual flow: connector,
-      // schemas, model, then draft. Normal chat keeps immediate autofill.
+      // model, then explicit mention and draft. Normal chat keeps immediate autofill.
       if (connector && effort && !modelReady) {
         if (!await selectNeon(prompt, deadline, connector, effort, report)) break;
         modelReady = true;
+        continue;
+      }
+      if (connector === "Clodex" && !mention) {
+        mention = await composeClodex(query, deadline);
+        if (!mention) { report("clodex-mention-failed"); break; }
+        inserted = true;
         continue;
       }
       if (!current) {
@@ -361,7 +374,7 @@
         continue;
       }
       const send = sendButton(prompt);
-      if (send && promptText(prompt) === query && contextReady(connector) && (!connector || schemasReady) &&
+      if (send && matches(promptText(prompt)) && contextReady(connector) &&
           (!effort || (modelReady && !modelMenu() && matchingNeon(modelTrigger(prompt), effort)))) {
         send.click();
         report("send-clicked");
