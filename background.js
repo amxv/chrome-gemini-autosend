@@ -9,10 +9,12 @@ const APPS = { gc: "Clodex", gg: "Goldengoose", ga: "Agentbox", go: "Origo" };
 const APP_ROUTE = "/u/1/app";
 const DEV_ROUTE = "/u/1/devmode";
 const APPROVAL_TTL_MS = 30000;
+const HANDOFF_TTL_MS = 10000;
+const CLEAN_DEV_URL = "https://gemini.google.com" + DEV_ROUTE;
 const APPROVAL_WAIT_ATTEMPTS = 20;
 const APPROVAL_WAIT_MS = 100;
 const pendingApprovals = new Set();
-const diagnosticStages = new Set(["navigation-not-approved", "waiting-for-connector", "typing-clodex-mention", "clodex-mention-selected", "clodex-mention-text-only", "clodex-mention-failed", "waiting-for-normal-chat", "composer-not-found", "different-draft", "waiting-for-draft", "filling-composer", "model-trigger-not-found", "opening-model-menu", "model-menu-not-found", "selecting-neon", "neon-row-not-found", "selecting-reasoning", "reasoning-row-not-found", "model-verified", "waiting-for-send", "send-clicked", "extension-or-ui-error"]);
+const diagnosticStages = new Set(["navigation-not-approved", "waiting-for-connector", "resetting-developer-mode", "reopening-developer-mode", "fresh-connector-selection-required", "waiting-for-normal-chat", "composer-not-found", "different-draft", "waiting-for-draft", "filling-composer", "model-trigger-not-found", "opening-model-menu", "model-menu-not-found", "selecting-neon", "neon-row-not-found", "selecting-reasoning", "reasoning-row-not-found", "model-verified", "waiting-for-send", "send-clicked", "extension-or-ui-error"]);
 
 let secretPromise;
 let setupOpened = false;
@@ -55,23 +57,51 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
 
 const approvalKey = (tabId, documentId) => `approval:${tabId}:${documentId}`;
 
-chrome.webNavigation.onCommitted.addListener(async (details) => {
-  if (details.frameId !== 0 || !details.documentId ||
-      !OMNIBOX_TRANSITIONS.has(details.transitionType)) return;
+const handoffKey = tabId => `dev-handoff:${tabId}`;
+const restartKey = (tabId, documentId) => `dev-restart:${tabId}:${documentId}`;
+const hasRedirect = details => details.transitionQualifiers?.some(q => q === "server_redirect" || q === "client_redirect");
+const fresh = (entry, ttl) => entry && Date.now() - entry.at >= 0 && Date.now() - entry.at <= ttl;
 
-  // Dia's `typed` site-search visits carry the address-bar qualifier. Do not
-  // approve a navigation merely because some other source labeled it typed.
+async function navigateClean(tabId, documentId, grant) {
+  const frame = await chrome.webNavigation.getFrame({tabId, frameId: 0});
+  if (frame?.documentId !== documentId) throw new Error("Navigation document changed");
+  const key = handoffKey(tabId);
+  await chrome.storage.session.set({ [key]: {
+    ...grant, at: Date.now(), fromDocumentId: documentId
+  } });
+  try {
+    await chrome.tabs.update(tabId, { url: CLEAN_DEV_URL });
+  } catch (error) {
+    await chrome.storage.session.remove(key);
+    throw error;
+  }
+}
+
+chrome.webNavigation.onCommitted.addListener(async (details) => {
+  if (details.frameId !== 0 || !details.documentId) return;
+  const key = handoffKey(details.tabId);
+  // Any next top-level document consumes or invalidates a pending handoff.
+  // No URL-supplied query can authorize a clean entry.
+  const { [key]: pending } = await chrome.storage.session.get(key);
+  if (pending) {
+    await chrome.storage.session.remove(key);
+    if (details.url === CLEAN_DEV_URL && details.documentId !== pending.fromDocumentId &&
+        !hasRedirect(details) && fresh(pending, HANDOFF_TTL_MS)) {
+      const grant = { at: Date.now(), query: pending.query, connector: pending.connector,
+        restartAllowed: !pending.restarted };
+      const entries = { [approvalKey(details.tabId, details.documentId)]: grant };
+      if (grant.restartAllowed) entries[restartKey(details.tabId, details.documentId)] = grant;
+      await chrome.storage.session.set(entries);
+      return;
+    }
+  }
+  if (!OMNIBOX_TRANSITIONS.has(details.transitionType)) return;
   if (details.transitionType === "typed" &&
       !details.transitionQualifiers?.includes("from_address_bar")) return;
-
-  // A redirect must not inherit an otherwise eligible transition. The
-  // browser exposes redirects as qualifiers, regardless of transition type.
-  if (details.transitionQualifiers?.some((qualifier) =>
-    qualifier === "server_redirect" || qualifier === "client_redirect")) return;
+  if (hasRedirect(details)) return;
 
   const url = new URL(details.url);
   if (url.origin !== "https://gemini.google.com" || ![APP_ROUTE, DEV_ROUTE].includes(url.pathname)) return;
-
   const apps = url.searchParams.getAll("connector");
   const connector = apps[0];
   if (url.pathname === DEV_ROUTE ? (apps.length !== 1 || !Object.hasOwn(APPS, connector)) : apps.length !== 0) return;
@@ -82,19 +112,17 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
   try {
     const { secret } = await getSecret();
     if (secrets[0] !== secret) return;
-    // The key identifies the *document*, not merely the tab. A subsequent
-    // link/redirect in the same tab cannot consume an earlier approval.
-    await chrome.storage.session.set({
-      [approvalKey(details.tabId, details.documentId)]: {
-        at: Date.now(),
-        query: queries[0].trim(),
-        connector: connector ? APPS[connector] : null
-      }
-    });
+    const grant = { at: Date.now(), query: queries[0].trim(), connector: connector ? APPS[connector] : null };
+    if (grant.connector) {
+      // Do not initialize Gemini or send a prompt on the shortcut URL.
+      await navigateClean(details.tabId, details.documentId, { ...grant, restarted: false });
+    } else {
+      await chrome.storage.session.set({ [approvalKey(details.tabId, details.documentId)]: grant });
+    }
   } catch (error) {
     console.error("[Gemini Auto-Send] Could not record navigation:", error);
   }
-}, { url: [{ schemes: ["https"], hostEquals: "gemini.google.com" }] });
+});
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -114,7 +142,7 @@ async function consumeApproval(tabId, documentId) {
         await chrome.storage.session.remove(key);
         const age = Date.now() - approval?.at;
         if (typeof approval?.query === "string" && approval.query &&
-            age >= 0 && age <= APPROVAL_TTL_MS) return { query: approval.query, connector: approval.connector };
+            age >= 0 && age <= APPROVAL_TTL_MS) return { query: approval.query, connector: approval.connector, restartAllowed: approval.restartAllowed === true };
         return null;
       }
       await delay(APPROVAL_WAIT_MS);
@@ -138,9 +166,31 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
 
+  if (message?.type === "autosend-restart-devmode" && sender.id === chrome.runtime.id &&
+      sender.frameId === 0 && sender.tab && sender.documentId &&
+      sender.url?.startsWith("https://gemini.google.com/")) {
+    const key = restartKey(sender.tab.id, sender.documentId);
+    (async () => {
+      if (pendingApprovals.has(key)) return { ok: false };
+      pendingApprovals.add(key);
+      try {
+        const { [key]: grant } = await chrome.storage.session.get(key);
+        await chrome.storage.session.remove(key);
+        if (!fresh(grant, APPROVAL_TTL_MS) || !grant.restartAllowed || !grant.connector) return { ok: false };
+        // The tab must have actually exited Developer Mode before reopening.
+        const tab = await chrome.tabs.get(sender.tab.id);
+        if (tab.url !== "https://gemini.google.com" + APP_ROUTE) return { ok: false };
+        await navigateClean(sender.tab.id, sender.documentId, { query: grant.query, connector: grant.connector, restarted: true });
+        return { ok: true };
+      } finally { pendingApprovals.delete(key); }
+    })().then(respond).catch(() => respond({ ok: false }));
+    return true;
+  }
+
   if (message?.type === "autosend-diagnostic" && sender.id === chrome.runtime.id &&
       sender.frameId === 0 && sender.tab && sender.documentId &&
       sender.url?.startsWith("https://gemini.google.com/") && diagnosticStages.has(message.stage)) {
+    if (message.stage === "send-clicked") chrome.storage.session.remove(restartKey(sender.tab.id, sender.documentId)).catch(() => {});
     chrome.storage.local.set({ lastDiagnostic: { stage: message.stage, at: Date.now() } })
       .then(() => respond({ ok: true })).catch(() => respond({ ok: false }));
     return true;
@@ -159,6 +209,6 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const prefix = `approval:${tabId}:`;
   const entries = await chrome.storage.session.get(null);
-  const keys = Object.keys(entries).filter((key) => key.startsWith(prefix));
+  const keys = Object.keys(entries).filter((key) => key.startsWith(prefix) || key === handoffKey(tabId) || key.startsWith(`dev-restart:${tabId}:`));
   if (keys.length) await chrome.storage.session.remove(keys);
 });

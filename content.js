@@ -1,7 +1,11 @@
 (() => {
   "use strict";
   const initial = new URL(location.href);
-  if (!/^[0-9a-f]{32}$/.test(initial.searchParams.get("autosend") || "")) return;
+  const cleanDevEntry = initial.pathname === "/u/1/devmode" && !initial.search && !initial.hash;
+  // The worker handles dirty developer shortcuts and navigates to a clean page.
+  // Manual clean entries request approval but remain untouched without a grant.
+  if (!cleanDevEntry && (initial.pathname !== "/u/1/app" ||
+      !/^[0-9a-f]{32}$/.test(initial.searchParams.get("autosend") || ""))) return;
   if (window.__geminiAutosendStarted) return;
   window.__geminiAutosendStarted = true;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -18,6 +22,8 @@
   function appName(el) {
     const label = normalize(el.getAttribute("aria-label"));
     if (APPS.has(label)) return label;
+    const named = label.match(/^Change app: (Clodex|Goldengoose|Agentbox|Origo)(?:, active)?$/i);
+    if (named) return [...APPS].find(name => name.toLowerCase() === named[1].toLowerCase());
     if (APPS.has(text(el))) return text(el);
     const names = [...new Set([...el.querySelectorAll("span,div,p")].filter(visible).map(text).filter(name => APPS.has(name)))];
     return names.length === 1 ? names[0] : null;
@@ -61,7 +67,7 @@
     return null;
   }
   function composer() {
-    const selectors = ['rich-textarea .ql-editor[contenteditable="true"]', 'rich-textarea [contenteditable="true"]', '.ql-editor[contenteditable="true"][role="textbox"]', '[contenteditable="true"][aria-label="Enter a prompt here"]', 'textarea[aria-label="Enter a prompt here"]', '.ql-editor[contenteditable="true"]', '[contenteditable="true"][aria-label="Ask Gemini"]', '[contenteditable="true"][data-placeholder="Ask Gemini"]', 'textarea[placeholder="Ask Gemini"]', '[contenteditable="true"][role="textbox"]'];
+    const selectors = ['rich-textarea .ql-editor[contenteditable="true"]', 'rich-textarea [contenteditable="true"]', '.ql-editor[contenteditable="true"][role="textbox"]', '[contenteditable="true"][aria-label="Enter a prompt here"]', 'textarea[aria-label="Enter a prompt here"]', '.ql-editor[contenteditable="true"]', '[contenteditable="true"][aria-label="Ask Gemini"]', '[contenteditable="true"][data-placeholder="Ask Gemini"]', 'textarea[placeholder="Ask Gemini"]', '[contenteditable="true"][aria-label="Enter a prompt for Gemini"]', '[contenteditable="true"][role="textbox"]'];
     for (const selector of selectors) {
       const found = [...document.querySelectorAll(selector)].filter(visible);
       if (found.length) return unique(found);
@@ -132,7 +138,7 @@
     const identifies = el => {
       const hint = ["aria-label", "title", "mattooltip", "data-tooltip", "data-tooltip-text"]
         .map(attr => el.getAttribute(attr) || "").join(" ");
-      return /\bswitch model\b/i.test(hint) ||
+      return /\bswitch model\b|\bopen mode picker\b/i.test(hint) ||
         ['bard-mode-menu-button','model-selector-button','model-picker-button'].includes(el.getAttribute("data-test-id"));
     };
     const innermost = controls => unique(controls.filter(el => !controls.some(other => other !== el && el.contains(other))));
@@ -236,67 +242,23 @@
     }
     return false;
   }
-  // A Developer Mode selection does not guarantee per-prompt tool routing.
-  // For Clodex, explicitly invoke the composer app mention as well.
-  function clodexMentionOption() {
-    const roots = [...document.querySelectorAll('[role="listbox"], [role="menu"], .cdk-overlay-pane, [popover], [role="dialog"]')]
-      .filter(el => visible(el) && !exact(el, 'h1,h2,h3,[role="heading"],div,span', "Choose an app").length);
-    const candidates = [...new Set(roots.flatMap(root => [...root.querySelectorAll(CONTROL + ', [role="menuitemradio"]')]))]
-      .filter(el => enabled(el) && (appName(el) === "Clodex" || text(el) === "@Clodex"));
-    return unique(candidates.filter(el => !candidates.some(other => other !== el && el.contains(other))));
+  function exitDevButton() {
+    return unique([...document.querySelectorAll('button[aria-label="Exit Developer Mode"]')].filter(enabled));
   }
-  function mentionTail(value, picked) {
-    const prefix = picked ? /^@?Clodex(?=$|[\s\u200b\u200c\ufeff])/i : /^@Clodex(?=$|[\s\u200b\u200c\ufeff])/i;
-    if (!prefix.test(value)) return null;
-    return value.replace(prefix, "").replace(/^[\s\u200b\u200c\ufeff]+/, "");
-  }
-  function appendPrompt(el, suffix) {
-    el.focus();
-    if (el instanceof HTMLTextAreaElement) {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(el, el.value + suffix);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      return;
-    }
-    const selection = window.getSelection();
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    range.collapse(false);
-    selection.removeAllRanges();
-    selection.addRange(range);
-    // Do not replace the editor contents: that would destroy the app chip.
-    if (!document.execCommand("insertText", false, suffix)) {
-      throw new Error("Could not append to mention");
-    }
-  }
-  async function composeClodex(query, deadline) {
-    let prompt = composer();
-    if (!prompt || !["", query].includes(promptText(prompt))) return null;
-    report("typing-clodex-mention");
-    insert(prompt, "@Clodex");
-    const until = Math.min(deadline, Date.now() + 2000);
-    let picked = false;
-    while (Date.now() < until && contextReady("Clodex")) {
-      const option = clodexMentionOption();
-      if (option) {
-        option.click();
-        picked = true;
-        report("clodex-mention-selected");
-        await sleep(250);
-        break;
+  async function resetDeveloperMode(deadline) {
+    const exit = exitDevButton();
+    if (!exit) return false;
+    report("resetting-developer-mode");
+    exit.click();
+    while (Date.now() < deadline) {
+      if (/^\/u\/1\/app\/?$/.test(location.pathname) && !picker() && !selectedApp() && !exitDevButton()) {
+        report("reopening-developer-mode");
+        const reply = await chrome.runtime.sendMessage({type: "autosend-restart-devmode"});
+        return reply?.ok === true;
       }
-      await sleep(100);
+      await sleep(150);
     }
-    if (!contextReady("Clodex")) return null;
-    prompt = composer();
-    if (!prompt || mentionTail(promptText(prompt), picked) !== "") return null;
-    if (!picked) {
-      // The user explicitly requested testing a text @mention too. If
-      // Gemini exposes no autocomplete, send the exact literal prefix.
-      report("clodex-mention-text-only");
-    }
-    appendPrompt(prompt, " " + query);
-    await sleep(150);
-    return { picked };
+    return false;
   }
   function contextReady(connector) {
     return connector ? selectedApp() === connector :
@@ -321,20 +283,38 @@
     notice.addEventListener("click", () => notice.remove(), { once: true });
     document.body.append(notice);
   }
-  async function run({ query, connector }) {
+  async function run({ query, connector, restartAllowed }) {
     const effort = connector === "Clodex" ? "High" : connector === null ? "Medium" : null;
     const deadline = Date.now() + 25000;
-    let selectedAt = null, clickedPicker = false, inserted = false, modelReady = false, mention = null;
+    let selectedAt = null, clickedPicker = false, inserted = false, modelReady = false, restoredAt = null;
     while (Date.now() < deadline) {
       if (connector) {
-        if (selectedApp() !== connector) {
+        const dialog = picker();
+        const selected = selectedApp();
+        // A restored app header is not a fresh Developer Mode attachment.
+        // Never use it to send. Exit and re-enter once via the worker instead.
+        if (!clickedPicker) {
+          report("waiting-for-connector");
+          const option = dialog && pickerOption(dialog, connector);
+          if (option) {
+            clickedPicker = true;
+            option.click();
+          } else if (!dialog && selected) {
+            if (restoredAt === null) restoredAt = Date.now();
+            if (Date.now() - restoredAt >= 300) {
+              if (restartAllowed && await resetDeveloperMode(deadline)) return;
+              report("fresh-connector-selection-required");
+              break;
+            }
+          } else {
+            restoredAt = null;
+          }
+          await sleep(150); continue;
+        }
+        if (selected !== connector || dialog) {
           report("waiting-for-connector");
           selectedAt = null;
           modelReady = false;
-          if (mention) break;
-          const dialog = picker();
-          const option = dialog && pickerOption(dialog, connector);
-          if (option && !clickedPicker) { clickedPicker = true; option.click(); }
           await sleep(150); continue;
         }
         if (selectedAt === null) selectedAt = Date.now();
@@ -347,22 +327,13 @@
       const prompt = composer();
       if (!prompt) { report("composer-not-found"); await sleep(150); continue; }
       const current = promptText(prompt);
-      const matches = value => connector === "Clodex" && mention
-        ? mentionTail(value, mention.picked) === query : value === query;
-      if (current && !matches(current)) { report("different-draft"); break; }
-      // In Developer Mode match the successful manual flow: connector,
-      // model, then explicit mention and draft. Normal chat keeps immediate autofill.
+      if (current && current !== query) { report("different-draft"); break; }
       if (connector && effort && !modelReady) {
         if (!await selectNeon(prompt, deadline, connector, effort, report)) break;
         modelReady = true;
         continue;
       }
-      if (connector === "Clodex" && !mention) {
-        mention = await composeClodex(query, deadline);
-        if (!mention) { report("clodex-mention-failed"); break; }
-        inserted = true;
-        continue;
-      }
+      // Normal chat fills first; connector mode selects the model before typing.
       if (!current) {
         report(inserted ? "waiting-for-draft" : "filling-composer");
         if (!inserted) { inserted = true; insert(prompt, query); }
@@ -374,7 +345,7 @@
         continue;
       }
       const send = sendButton(prompt);
-      if (send && matches(promptText(prompt)) && contextReady(connector) &&
+      if (send && promptText(prompt) === query && contextReady(connector) &&
           (!effort || (modelReady && !modelMenu() && matchingNeon(modelTrigger(prompt), effort)))) {
         send.click();
         report("send-clicked");
@@ -386,9 +357,13 @@
     failed();
   }
   chrome.runtime.sendMessage({ type: "autosend-approval" }).then(reply => {
-    if (reply?.approved !== true || typeof reply.query !== "string" || !reply.query.trim()) { report("navigation-not-approved"); failed(); return; }
+    if (reply?.approved !== true || typeof reply.query !== "string" || !reply.query.trim()) {
+      if (!cleanDevEntry) { report("navigation-not-approved"); failed(); }
+      return;
+    }
     if (reply.connector !== null && !APPS.has(reply.connector)) return;
-    if (initial.searchParams.get("q")?.trim() !== reply.query) return;
+    if (cleanDevEntry ? !APPS.has(reply.connector) :
+        reply.connector !== null || initial.searchParams.get("q")?.trim() !== reply.query) return;
     return run(reply);
   }).catch(() => { report("extension-or-ui-error"); failed(); });
 })();

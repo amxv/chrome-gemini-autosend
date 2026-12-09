@@ -16,6 +16,7 @@ function makeWorker({ secret = SECRET } = {}) {
   let optionsOpened = 0;
   let localAccessLevel;
   const id = "extension-test";
+  const tabUrls = new Map(), documents = new Map(), updates = [];
 
   function getEntries(store, keys) {
     if (keys === null) return Object.fromEntries(store);
@@ -31,8 +32,12 @@ function makeWorker({ secret = SECRET } = {}) {
       onInstalled: { addListener: (fn) => { listeners.installed = fn; } },
       onMessage: { addListener: (fn) => { listeners.message = fn; } }
     },
-    webNavigation: { onCommitted: { addListener: (fn) => { listeners.committed = fn; } } },
-    tabs: { onRemoved: { addListener: (fn) => { listeners.tabRemoved = fn; } } },
+    webNavigation: { getFrame: async ({tabId}) => ({documentId:documents.get(tabId)}), onCommitted: { addListener: (fn) => { listeners.committed = fn; } } },
+    tabs: {
+      onRemoved: { addListener: (fn) => { listeners.tabRemoved = fn; } },
+      update: async (tabId, {url}) => { updates.push({tabId,url}); return {id:tabId,url}; },
+      get: async tabId => ({id:tabId,url:tabUrls.get(tabId)})
+    },
     storage: {
       local: {
         setAccessLevel: async ({ accessLevel }) => { localAccessLevel = accessLevel; },
@@ -72,6 +77,7 @@ function makeWorker({ secret = SECRET } = {}) {
     token = SECRET,
     url = target({ q, token })
   } = {}) {
+    if(frameId===0) {tabUrls.set(tabId,url); documents.set(tabId,documentId);}
     await listeners.committed({ tabId, documentId, frameId, transitionType, transitionQualifiers, url });
   }
 
@@ -96,6 +102,8 @@ function makeWorker({ secret = SECRET } = {}) {
   return {
     nav,
     message,
+    updates,
+    setTabUrl: (tabId,url) => tabUrls.set(tabId,url),
     install: (reason) => listeners.installed({ reason }),
     closeTab: (tabId) => listeners.tabRemoved(tabId),
     advance: (ms) => { now += ms; },
@@ -258,13 +266,67 @@ test("setup secret is never returned to ordinary Gemini content scripts", async 
   assert.equal(attempt.urls, undefined);
 });
 
-test("developer navigation binds the approved connector and query", async () => {
+const CLEAN_DEV = "https://gemini.google.com/u/1/devmode";
+const CLEAN_APP = "https://gemini.google.com/u/1/app";
+const DIRTY_DEV = CLEAN_DEV + `?connector=gc&q=hello&autosend=${SECRET}`;
+
+test("developer shortcut transfers approval only to the next clean document", async () => {
   const worker = makeWorker();
-  await worker.nav({ url: `https://gemini.google.com/u/1/devmode?connector=gc&q=hello&autosend=${SECRET}` });
-  const reply = await worker.message();
+  await worker.nav({ url: DIRTY_DEV });
+  assert.deepEqual(worker.updates.map(x => x.url), [CLEAN_DEV]);
+  assert.equal((await worker.message()).approved, false);
+  await worker.nav({ url: CLEAN_DEV, documentId: "clean", transitionType: "link" });
+  const reply = await worker.message({documentId:"clean",senderUrl:CLEAN_DEV});
   assert.equal(reply.approved, true);
   assert.equal(reply.connector, "Clodex");
   assert.equal(reply.query, "hello");
+  assert.equal(reply.restartAllowed,true);
+  assert.equal((await worker.message({documentId:"clean",senderUrl:CLEAN_DEV})).approved,false);
+});
+
+test("clean developer navigation without a shortcut never receives approval", async () => {
+  const worker = makeWorker();
+  await worker.nav({url:CLEAN_DEV});
+  assert.equal((await worker.message({senderUrl:CLEAN_DEV})).approved,false);
+  assert.equal(worker.updates.length,0);
+});
+
+test("handoff is tab-bound, expires, and is invalidated by an unrelated next document", async () => {
+  for (const mode of ["other-tab","expired","unrelated","redirect","dirty"]) {
+    const worker=makeWorker();
+    await worker.nav({url:DIRTY_DEV});
+    if(mode==="expired") worker.advance(10001);
+    if(mode==="unrelated") await worker.nav({url:"https://example.com/",documentId:"other",transitionType:"link"});
+    await worker.nav({url:mode==="dirty"?CLEAN_DEV+"?extra=1":CLEAN_DEV,documentId:"clean",tabId:mode==="other-tab"?2:1,transitionType:"link",transitionQualifiers:mode==="redirect"?["server_redirect"]:[]});
+    assert.equal((await worker.message({documentId:"clean",tabId:mode==="other-tab"?2:1,senderUrl:CLEAN_DEV})).approved,false,mode);
+  }
+});
+
+test("restored app can request exactly one authorized clean restart after exit", async () => {
+  const worker=makeWorker();
+  await worker.nav({url:DIRTY_DEV});
+  await worker.nav({url:CLEAN_DEV,documentId:"clean",transitionType:"link"});
+  assert.equal((await worker.message({documentId:"clean",senderUrl:CLEAN_DEV})).restartAllowed,true);
+  worker.setTabUrl(1,CLEAN_APP);
+  const restart=await worker.message({type:"autosend-restart-devmode",documentId:"clean",senderUrl:CLEAN_APP});
+  assert.equal(restart.ok,true);
+  assert.equal((await worker.message({type:"autosend-restart-devmode",documentId:"clean",senderUrl:CLEAN_APP})).ok,false);
+  await worker.nav({url:CLEAN_DEV,documentId:"restarted",transitionType:"link"});
+  const reply=await worker.message({documentId:"restarted",senderUrl:CLEAN_DEV});
+  assert.equal(reply.approved,true);
+  assert.equal(reply.query,"hello");
+  assert.equal(reply.restartAllowed,false);
+  assert.equal(worker.updates.length,2);
+});
+
+test("restart is refused before actual exit or without an approved document", async () => {
+  const worker=makeWorker();
+  await worker.nav({url:DIRTY_DEV});
+  await worker.nav({url:CLEAN_DEV,documentId:"clean",transitionType:"link"});
+  await worker.message({documentId:"clean",senderUrl:CLEAN_DEV});
+  assert.equal((await worker.message({type:"autosend-restart-devmode",documentId:"other",senderUrl:CLEAN_DEV})).ok,false);
+  assert.equal((await worker.message({type:"autosend-restart-devmode",documentId:"clean",senderUrl:CLEAN_DEV})).ok,false);
+  assert.equal(worker.updates.length,1);
 });
 
 test("rejects unknown, missing, duplicate, or misplaced connector parameters", async () => {
