@@ -1,0 +1,61 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const source = require('node:fs').readFileSync(require('node:path').join(__dirname,'../content.js'),'utf8');
+const SECRET = 'abcdef0123456789abcdef0123456789';
+function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false}={}) {
+  let time=0, clicks=0, sends=[], warnings=[], modelActions=[], menuOpen=false;
+  const dev=connector!==null;
+  const url=new URL(`https://gemini.google.com/u/1/${dev?'devmode':'app'}?q=${encodeURIComponent(query)}&autosend=${SECRET}`);
+  let dialog=dev && !selected;
+  class El {
+    constructor(label='', children=[]) { this.innerText=label;this.textContent=label;this.children=children;for(const c of children)c.parentElement=this; }
+    getClientRects(){return [1]}; getBoundingClientRect(){return {top:40}}; getAttribute(){return null}; closest(){return null}; contains(other){return this.children.includes(other)}; querySelectorAll(){return []}; focus(){}; dispatchEvent(){};
+  }
+  class TextArea extends El {get value(){return draft} set value(v){draft=v}}
+  const title=new El('Developer Mode'), selection=new El(), option=new El(offered), heading=new El('Choose an app');
+  Object.defineProperty(selection,'innerText',{get(){return selected || ''}});
+  const header=new El('',[title,selection]);
+  header.querySelectorAll=()=>[selection];
+  const modal=new El('',[heading,option]);
+  modal.querySelectorAll=selector=>selector.startsWith('button,')?[option]:[heading,option];
+  option.click=()=>{clicks++;if(switchWorks){selected=offered;dialog=false}};
+  const prompt=new TextArea();const send=new El('Send message');send.click=()=>sends.push({draft,selected,model,reasoning,at:time});
+  const trigger=new El();
+  Object.defineProperty(trigger,'innerText',{get(){return model}});
+  trigger.click=()=>{menuOpen=!menuOpen;modelActions.push('menu')};
+  const neon=new El('Deeper analysis 4 Neon'), high=new El('High Extra thorough'), medium=new El('Medium Balanced depth');
+  neon.getAttribute=key=>key==='aria-checked'?String(model==='Neon'):null;
+  high.getAttribute=key=>key==='aria-checked'?String(reasoning==='High'):null;
+  medium.getAttribute=key=>key==='aria-checked'?String(reasoning==='Medium'):null;
+  medium.click=()=>{modelActions.push('Medium');if(reasoningWorks){reasoning='Medium';if(closeOnChoice)menuOpen=false}};
+  neon.click=()=>{modelActions.push('Neon');if(modelWorks){model='Neon';reasoning='Low';if(closeOnChoice)menuOpen=false}};
+  high.click=()=>{modelActions.push('High');if(reasoningWorks){reasoning='High';if(closeOnChoice)menuOpen=false}};
+  const modelMenu=new El('',[neon,high,medium]);modelMenu.querySelectorAll=()=>[neon,high,medium];
+  const wrapper=new El('',[prompt,send,trigger]);wrapper.querySelectorAll=selector=>selector.startsWith('button,')?(hideModel?[]:[trigger]):canSend?[send]:[];
+  const document={querySelectorAll(selector){
+    if(selector.startsWith('[role="menu"]'))return menuOpen?[modelMenu]:[];
+    if(selector.startsWith('[role="dialog"]'))return dialog?[modal]:[];
+    if(selector.startsWith('h1'))return selected && !(losesSelection && time>=950)?[title]:[];
+    if(selector.startsWith('rich-textarea'))return [prompt];return [];
+  }};
+  const window={};
+  const context=vm.createContext({window,location:url,document,URL,HTMLTextAreaElement:TextArea,Event:class{},getComputedStyle:()=>({visibility:'visible',display:'block',cursor:'pointer'}),chrome:{runtime:{sendMessage:async()=>({approved,query,connector})}},console:{warn:msg=>warnings.push(msg)},Date:class extends Date{static now(){return time}},setTimeout(fn,ms){time+=ms;setImmediate(fn)}});
+  return {clicks:()=>clicks,sends,warnings,modelActions,async execute(){vm.runInContext(source,context);await new Promise(r=>setTimeout(r,35))}};
+}
+test('selects Clodex then sends once after selection settles',async()=>{const p=page();await p.execute();assert.equal(p.clicks(),1);assert.equal(p.sends.length,1);assert.equal(p.sends[0].selected,'Clodex');assert.ok(p.sends[0].at>=800);await p.execute();assert.equal(p.sends.length,1)});
+test('works with each requested connector',async()=>{for(const connector of ['Goldengoose','Agentbox','Origo']){const p=page({connector,offered:connector});await p.execute();assert.equal(p.sends[0]?.selected,connector)}});
+test('normal Gemini sends without developer mode',async()=>{const p=page({connector:null});await p.execute();assert.equal(p.sends.length,1);assert.equal(p.clicks(),0)});
+test('fails closed when the requested connector is unavailable or not selected',async()=>{for(const settings of [{offered:'Origo'},{switchWorks:false},{selected:'Origo'},{losesSelection:true}]){const p=page(settings);await p.execute();assert.equal(p.sends.length,0)}});
+test('never overwrites or sends unrelated drafts',async()=>{const p=page({draft:'unrelated'});await p.execute();assert.equal(p.sends.length,0)});
+test('never sends without approval or an enabled send button',async()=>{for(const settings of [{approved:false},{canSend:false}]){const p=page(settings);await p.execute();assert.equal(p.sends.length,0)}});
+
+test('Clodex switches Hydrogen to Neon and Low to High before sending',async()=>{const p=page();await p.execute();assert.equal(p.sends.length,1);assert.equal(p.sends[0].model,'Neon');assert.equal(p.sends[0].reasoning,'High');assert.deepEqual(p.modelActions.filter(a=>a!=='menu'),['Neon','High'])});
+test('Clodex verifies existing Neon High without changing choices',async()=>{const p=page({model:'Neon',reasoning:'High'});await p.execute();assert.equal(p.sends.length,1);assert.deepEqual(p.modelActions,['menu','menu'])});
+test('Clodex handles menu staying open after selection',async()=>{const p=page({closeOnChoice:false});await p.execute();assert.equal(p.sends[0]?.reasoning,'High')});
+test('Clodex fails closed when model or reasoning cannot be verified',async()=>{for(const config of [{modelWorks:false},{reasoningWorks:false},{hideModel:true}]){const p=page(config);await p.execute();assert.equal(p.sends.length,0)}});
+test('other connectors never touch model picker',async()=>{for(const connector of ['Goldengoose','Agentbox','Origo']){const p=page({connector,offered:connector});await p.execute();assert.equal(p.sends.length,1);assert.equal(p.sends[0].model,'Hydrogen');assert.equal(p.sends[0].reasoning,'Low');assert.deepEqual(p.modelActions,[])}});
+
+test('normal Gemini forces Neon Medium without selecting an app',async()=>{const p=page({connector:null,model:'Hydrogen',reasoning:'High'});await p.execute();assert.equal(p.sends.length,1);assert.equal(p.sends[0].model,'Neon');assert.equal(p.sends[0].reasoning,'Medium');assert.equal(p.clicks(),0);assert.deepEqual(p.modelActions.filter(a=>a!=='menu'),['Neon','Medium'])});
+test('normal Gemini verifies existing Neon Medium',async()=>{const p=page({connector:null,model:'Neon',reasoning:'Medium'});await p.execute();assert.equal(p.sends.length,1);assert.deepEqual(p.modelActions,['menu','menu'])});
+test('normal Gemini fails closed if Medium cannot be confirmed',async()=>{const p=page({connector:null,reasoningWorks:false});await p.execute();assert.equal(p.sends.length,0)});
