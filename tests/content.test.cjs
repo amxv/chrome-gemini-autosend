@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(require('node:path').join(__dirname,'../content.js'),'utf8');
 const SECRET = 'abcdef0123456789abcdef0123456789';
-function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false, detachedTrigger=false, exposeEffort=false, wrongEffortOnClose=false}={}) {
-  let time=0, clicks=0, sends=[], warnings=[], modelActions=[], menuOpen=false;
+function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false, detachedTrigger=false, exposeEffort=false, wrongEffortOnClose=false, schemasAt=0, schemaCount=5}={}) {
+  let time=0, clicks=0, sends=[], warnings=[], modelActions=[], menuOpen=false, activeDevTab="Event log", sequence=[];
   const dev=connector!==null;
   const url=new URL(`https://gemini.google.com/u/1/${dev?'devmode':'app'}?q=${encodeURIComponent(query)}&autosend=${SECRET}`);
   let dialog=dev && !selected;
@@ -12,7 +12,7 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
     constructor(label='', children=[]) { this.innerText=label;this.textContent=label;this.children=children;for(const c of children)c.parentElement=this; }
     getClientRects(){return [1]}; getBoundingClientRect(){return {top:40}}; getAttribute(){return null}; closest(){return null}; contains(other){return this.children.includes(other)}; querySelectorAll(){return []}; focus(){}; dispatchEvent(){};
   }
-  class TextArea extends El {get value(){return draft} set value(v){draft=v}}
+  class TextArea extends El {get value(){return draft} set value(v){draft=v;sequence.push("fill")}}
   const title=new El('Developer Mode'), selection=new El(), option=new El(offered), heading=new El('Choose an app');
   Object.defineProperty(selection,'innerText',{get(){return selected || ''}});
   const header=new El('',[title,selection]);
@@ -20,7 +20,7 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   const modal=new El('',[heading,option]);
   modal.querySelectorAll=selector=>selector.startsWith('button,')?[option]:[heading,option];
   option.click=()=>{clicks++;if(switchWorks){selected=offered;dialog=false}};
-  const prompt=new TextArea();const send=new El('Send message');send.click=()=>sends.push({draft,selected,model,reasoning,at:time});
+  const prompt=new TextArea();const send=new El('Send message');send.click=()=>{sequence.push('send');sends.push({draft,selected,model,reasoning,at:time})};
   const trigger=new El();
   Object.defineProperty(trigger,'innerText',{get(){return model+(exposeEffort&&model==='Neon'?' '+reasoning:'')+(triggerIcon?' expand_more':'')}});
   if(detachedTrigger) trigger.getAttribute=key=>key==='aria-label'?'Switch model':null;
@@ -31,10 +31,16 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   medium.getAttribute=key=>key==='aria-checked'?String(reasoning==='Medium'):null;
   medium.click=()=>{modelActions.push('Medium');if(reasoningWorks){reasoning=wrongEffortOnClose?'Low':'Medium';if(closeOnChoice)menuOpen=false}};
   neon.click=()=>{modelActions.push('Neon');if(modelWorks){model='Neon';reasoning='Low';if(closeOnChoice)menuOpen=false}};
-  high.click=()=>{modelActions.push('High');if(reasoningWorks){reasoning=wrongEffortOnClose?'Low':'High';if(closeOnChoice)menuOpen=false}};
+  high.click=()=>{modelActions.push('High');sequence.push('High');if(reasoningWorks){reasoning=wrongEffortOnClose?'Low':'High';if(closeOnChoice)menuOpen=false}};
   const modelMenu=new El('',[neon,high,medium]);modelMenu.querySelectorAll=()=>[neon,high,medium];
   const wrapper=new El('',[prompt,send,trigger]);wrapper.querySelectorAll=selector=>selector.startsWith('button,')?(hideModel||detachedTrigger?[]:[trigger]):canSend?[send]:[];
+  const schemasTab=new El("Tool schemas"), eventTab=new El("Event log"), schemaStatus=new El();
+  schemasTab.click=()=>{activeDevTab="Tool schemas";sequence.push("schemas")};
+  eventTab.click=()=>{activeDevTab="Event log";sequence.push("event-log")};
+  Object.defineProperty(schemaStatus,'innerText',{get(){return "Live schema "+(time>=schemasAt?schemaCount:0)+" / "+schemaCount+" tools"}});
   const document={querySelectorAll(selector){
+    if(selector.startsWith('button,') && selector.includes('[role="tab"]'))return dev?[schemasTab,eventTab]:[];
+    if(selector==='div,span,p,small,[role=status]')return dev&&activeDevTab==="Tool schemas"?[schemaStatus]:[];
     if(selector.startsWith('button,') && detachedTrigger)return [trigger];
     if(selector.startsWith('[role="menu"]'))return menuOpen?[modelMenu]:[];
     if(selector.startsWith('[role="dialog"]'))return dialog?[modal]:[];
@@ -43,7 +49,7 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   }};
   const window={};
   const context=vm.createContext({window,location:url,document,URL,HTMLTextAreaElement:TextArea,Event:class{},getComputedStyle:()=>({visibility:'visible',display:'block',cursor:'pointer'}),chrome:{runtime:{sendMessage:async()=>({approved,query,connector})}},console:{warn:msg=>warnings.push(msg)},Date:class extends Date{static now(){return time}},setTimeout(fn,ms){time+=ms;setImmediate(fn)}});
-  return {clicks:()=>clicks,sends,warnings,modelActions,getDraft:()=>draft,async execute(){vm.runInContext(source,context);await new Promise(r=>setTimeout(r,35))}};
+  return {clicks:()=>clicks,sends,warnings,modelActions,sequence,getDraft:()=>draft,async execute(){vm.runInContext(source,context);await new Promise(r=>setTimeout(r,35))}};
 }
 test('selects Clodex then sends once after selection settles',async()=>{const p=page();await p.execute();assert.equal(p.clicks(),1);assert.equal(p.sends.length,1);assert.equal(p.sends[0].selected,'Clodex');assert.ok(p.sends[0].at>=800);await p.execute();assert.equal(p.sends.length,1)});
 test('works with each requested connector',async()=>{for(const connector of ['Goldengoose','Agentbox','Origo']){const p=page({connector,offered:connector});await p.execute();assert.equal(p.sends[0]?.selected,connector)}});
@@ -74,3 +80,7 @@ test('explicit Neon Medium composer label skips the menu altogether',async()=>{c
 test('explicit Neon Medium label after selection avoids reopening',async()=>{const p=page({connector:null,model:'Neon',exposeEffort:true});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium');assert.deepEqual(p.modelActions,['menu','Medium'])});
 test('does not send when collapsed composer contradicts clicked effort',async()=>{const p=page({connector:null,model:'Neon',exposeEffort:true,wrongEffortOnClose:true});await p.execute();assert.equal(p.sends.length,0);assert.deepEqual(p.modelActions,['menu','Medium'])});
 test('switching from Hydrogen still reopens if selecting Neon closes the menu',async()=>{const p=page({connector:null,model:'Hydrogen'});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium');assert.deepEqual(p.modelActions,['menu','Neon','menu','Medium'])});
+
+test('connector waits for full live schemas, then model, then draft and send',async()=>{const p=page({schemasAt:6000});await p.execute();assert.deepEqual(p.sequence,['schemas','event-log','High','fill','send']);assert.ok(p.sends[0].at>=7500)});
+test('connector refuses to send if no live tools are discovered',async()=>{const p=page({schemaCount:0});await p.execute();assert.equal(p.sends.length,0);assert.equal(p.getDraft(),'');assert.deepEqual(p.sequence,['schemas'])});
+test('normal Gemini never opens developer schema tabs',async()=>{const p=page({connector:null});await p.execute();assert.deepEqual(p.sequence,['fill','send'])});

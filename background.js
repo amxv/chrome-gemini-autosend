@@ -12,7 +12,7 @@ const APPROVAL_TTL_MS = 30000;
 const APPROVAL_WAIT_ATTEMPTS = 20;
 const APPROVAL_WAIT_MS = 100;
 const pendingApprovals = new Set();
-const diagnosticStages = new Set(["navigation-not-approved", "waiting-for-connector", "waiting-for-normal-chat", "composer-not-found", "different-draft", "waiting-for-draft", "filling-composer", "model-trigger-not-found", "opening-model-menu", "model-menu-not-found", "selecting-neon", "neon-row-not-found", "selecting-reasoning", "reasoning-row-not-found", "model-verified", "waiting-for-send", "send-clicked", "extension-or-ui-error"]);
+const diagnosticStages = new Set(["navigation-not-approved", "waiting-for-connector", "waiting-for-connector-settle", "waiting-for-live-schemas", "waiting-for-schema-settle", "event-log-tab-not-found", "connector-schemas-ready", "waiting-for-normal-chat", "composer-not-found", "different-draft", "waiting-for-draft", "filling-composer", "model-trigger-not-found", "opening-model-menu", "model-menu-not-found", "selecting-neon", "neon-row-not-found", "selecting-reasoning", "reasoning-row-not-found", "model-verified", "waiting-for-send", "send-clicked", "extension-or-ui-error"]);
 
 let secretPromise;
 let setupOpened = false;

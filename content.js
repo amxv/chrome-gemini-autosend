@@ -236,6 +236,54 @@
     }
     return false;
   }
+  // Developer Mode selecting an app and attaching its tools to a prompt
+  // are not necessarily synchronous. Inspect the actual live schema panel,
+  // not just the connector label, before filling the first prompt.
+  const CONNECTOR_SETTLE_MS = 3000;
+  const SCHEMA_SETTLE_MS = 1500;
+  function devTab(label) {
+    const controls = exact(document, CONTROL + ', [role="tab"]', label).filter(enabled);
+    if (controls.length) return unique(controls.filter(el => !controls.some(other => other !== el && el.contains(other))));
+    const labels = exact(document, "span,div", label).filter(el => ![...el.children].some(child => text(child) === label));
+    const leaf = unique(labels);
+    for (let el = leaf, depth = 0; el && depth < 4; el = el.parentElement, depth++) {
+      if (enabled(el) && getComputedStyle(el).cursor === "pointer") return el;
+    }
+    return null;
+  }
+  function liveSchemaCount() {
+    const labels = [...document.querySelectorAll("div,span,p,small,[role=status]")]
+      .filter(el => visible(el) && /^Live schema\s+\d+\s*\/\s*\d+\s+tools?$/i.test(text(el)));
+    const counts = new Set(labels.map(el => {
+      const [, loaded, total] = text(el).match(/(\d+)\s*\/\s*(\d+)/);
+      return Number(loaded) > 0 && Number(loaded) === Number(total) ? Number(loaded) : 0;
+    }));
+    return counts.size === 1 ? [...counts][0] : 0;
+  }
+  async function waitForConnectorSchemas(connector, deadline, report) {
+    let opened = false, readyAt = null;
+    while (Date.now() < deadline && selectedApp() === connector) {
+      const count = liveSchemaCount();
+      if (count > 0) {
+        if (readyAt === null) readyAt = Date.now();
+        report("waiting-for-schema-settle");
+        if (Date.now() - readyAt >= SCHEMA_SETTLE_MS) {
+          const eventLog = devTab("Event log");
+          if (!eventLog) { report("event-log-tab-not-found"); return false; }
+          eventLog.click();
+          report("connector-schemas-ready");
+          return true;
+        }
+      } else {
+        readyAt = null;
+        const schemas = devTab("Tool schemas");
+        report("waiting-for-live-schemas");
+        if (schemas && !opened) { opened = true; schemas.click(); }
+      }
+      await sleep(150);
+    }
+    return false;
+  }
   function contextReady(connector) {
     return connector ? selectedApp() === connector :
       !picker() && !selectedApp() && /^\/u\/1\/app\/?$/.test(location.pathname);
@@ -261,21 +309,31 @@
   }
   async function run({ query, connector }) {
     const effort = connector === "Clodex" ? "High" : connector === null ? "Medium" : null;
-    const deadline = Date.now() + 25000;
-    let selectedAt = null, clickedPicker = false, inserted = false, modelReady = false;
+    const deadline = Date.now() + (connector ? 45000 : 25000);
+    let selectedAt = null, clickedPicker = false, inserted = false, modelReady = false, schemasReady = false;
     while (Date.now() < deadline) {
       if (connector) {
         if (selectedApp() !== connector) {
           report("waiting-for-connector");
           selectedAt = null;
           modelReady = false;
+          schemasReady = false;
           const dialog = picker();
           const option = dialog && pickerOption(dialog, connector);
           if (option && !clickedPicker) { clickedPicker = true; option.click(); }
           await sleep(150); continue;
         }
         if (selectedAt === null) selectedAt = Date.now();
-        if (Date.now() - selectedAt < 800) { await sleep(150); continue; }
+        if (Date.now() - selectedAt < CONNECTOR_SETTLE_MS) {
+          report("waiting-for-connector-settle");
+          await sleep(150); continue;
+        }
+        if (!schemasReady) {
+          if (!await waitForConnectorSchemas(connector, deadline, report)) break;
+          schemasReady = true;
+          await sleep(300);
+          continue;
+        }
       } else if (!contextReady(connector)) {
         report("waiting-for-normal-chat");
         modelReady = false;
@@ -285,7 +343,13 @@
       if (!prompt) { report("composer-not-found"); await sleep(150); continue; }
       const current = promptText(prompt);
       if (current && current !== query) { report("different-draft"); break; }
-      // Fill first; if model detection fails, leave the exact draft for manual use.
+      // In Developer Mode match the successful manual flow: connector,
+      // schemas, model, then draft. Normal chat keeps immediate autofill.
+      if (connector && effort && !modelReady) {
+        if (!await selectNeon(prompt, deadline, connector, effort, report)) break;
+        modelReady = true;
+        continue;
+      }
       if (!current) {
         report(inserted ? "waiting-for-draft" : "filling-composer");
         if (!inserted) { inserted = true; insert(prompt, query); }
@@ -297,7 +361,7 @@
         continue;
       }
       const send = sendButton(prompt);
-      if (send && promptText(prompt) === query && contextReady(connector) &&
+      if (send && promptText(prompt) === query && contextReady(connector) && (!connector || schemasReady) &&
           (!effort || (modelReady && !modelMenu() && matchingNeon(modelTrigger(prompt), effort)))) {
         send.click();
         report("send-clicked");
