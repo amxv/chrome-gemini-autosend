@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(require('node:path').join(__dirname,'../content.js'),'utf8');
 const SECRET = 'abcdef0123456789abcdef0123456789';
-function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false}={}) {
+function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false, detachedTrigger=false}={}) {
   let time=0, clicks=0, sends=[], warnings=[], modelActions=[], menuOpen=false;
   const dev=connector!==null;
   const url=new URL(`https://gemini.google.com/u/1/${dev?'devmode':'app'}?q=${encodeURIComponent(query)}&autosend=${SECRET}`);
@@ -23,6 +23,7 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   const prompt=new TextArea();const send=new El('Send message');send.click=()=>sends.push({draft,selected,model,reasoning,at:time});
   const trigger=new El();
   Object.defineProperty(trigger,'innerText',{get(){return model+(triggerIcon?' expand_more':'')}});
+  if(detachedTrigger) trigger.getAttribute=key=>key==='aria-label'?'Switch model':null;
   trigger.click=()=>{menuOpen=!menuOpen;modelActions.push('menu')};
   const neon=new El('Deeper analysis 4 Neon'), high=new El('High Extra thorough'), medium=new El('Medium Balanced depth');
   neon.getAttribute=key=>key==='aria-checked'?String(model==='Neon'):null;
@@ -32,8 +33,9 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   neon.click=()=>{modelActions.push('Neon');if(modelWorks){model='Neon';reasoning='Low';if(closeOnChoice)menuOpen=false}};
   high.click=()=>{modelActions.push('High');if(reasoningWorks){reasoning='High';if(closeOnChoice)menuOpen=false}};
   const modelMenu=new El('',[neon,high,medium]);modelMenu.querySelectorAll=()=>[neon,high,medium];
-  const wrapper=new El('',[prompt,send,trigger]);wrapper.querySelectorAll=selector=>selector.startsWith('button,')?(hideModel?[]:[trigger]):canSend?[send]:[];
+  const wrapper=new El('',[prompt,send,trigger]);wrapper.querySelectorAll=selector=>selector.startsWith('button,')?(hideModel||detachedTrigger?[]:[trigger]):canSend?[send]:[];
   const document={querySelectorAll(selector){
+    if(selector.startsWith('button,') && detachedTrigger)return [trigger];
     if(selector.startsWith('[role="menu"]'))return menuOpen?[modelMenu]:[];
     if(selector.startsWith('[role="dialog"]'))return dialog?[modal]:[];
     if(selector.startsWith('h1'))return selected && !(losesSelection && time>=950)?[title]:[];
@@ -63,3 +65,5 @@ test('normal Gemini fails closed if Medium cannot be confirmed',async()=>{const 
 test('normal Gemini recognizes model trigger with Material icon text',async()=>{const p=page({connector:null,triggerIcon:true});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium')});
 test('normal Gemini leaves the exact filled draft on model detection failure',async()=>{const p=page({connector:null,hideModel:true});await p.execute();assert.equal(p.getDraft(),'hello');assert.equal(p.sends.length,0)});
 test('rejected navigation does not fill a draft',async()=>{const p=page({connector:null,approved:false});await p.execute();assert.equal(p.getDraft(),'');assert.equal(p.sends.length,0)});
+
+test('locates a separate toolbar via Switch model accessibility label',async()=>{const p=page({connector:null,detachedTrigger:true});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium')});

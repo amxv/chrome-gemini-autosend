@@ -104,17 +104,41 @@
     if (!trigger) return "";
     const label = text(trigger).replace(/\s*(?:expand_more|expand_less|keyboard_arrow_down|keyboard_arrow_up|arrow_drop_down|arrow_drop_up|chevron_down|chevron_up)\s*$/i, "").trim();
     if (MODEL_LABELS.has(label)) return label;
-    const names = [...new Set([...trigger.querySelectorAll('span,div')].filter(visible).map(text).filter(name => MODEL_LABELS.has(name)))];
+    const names = [...new Set([...trigger.querySelectorAll('span,div,p,strong')].filter(visible).map(text).filter(name => MODEL_LABELS.has(name)))];
     return names.length === 1 ? names[0] : "";
   }
   function triggerIsNeon(trigger) { return triggerLabel(trigger) === "Neon"; }
   function modelTrigger(prompt) {
-    for (let root = prompt.parentElement, depth = 0; root && depth < 9; root = root.parentElement, depth++) {
-      const controls = [...root.querySelectorAll('button, [role="button"], [role="combobox"]')].filter(el =>
-        enabled(el) && (triggerLabel(el) || ['bard-mode-menu-button','model-selector-button','model-picker-button'].includes(el.getAttribute("data-test-id"))));
-      if (controls.length) return unique(controls.filter(el => !controls.some(other => other !== el && el.contains(other))));
+    // Gemini's model button has a "Switch model" tooltip and can live
+    // outside the rich-text editor's component subtree.
+    const selector = 'button, [role="button"], [role="combobox"], [aria-haspopup="menu"], [aria-haspopup="listbox"], [mattooltip], [data-tooltip], [title], [aria-label]';
+    const identifies = el => {
+      const hint = ["aria-label", "title", "mattooltip", "data-tooltip", "data-tooltip-text"]
+        .map(attr => el.getAttribute(attr) || "").join(" ");
+      return /\bswitch model\b/i.test(hint) ||
+        ['bard-mode-menu-button','model-selector-button','model-picker-button'].includes(el.getAttribute("data-test-id"));
+    };
+    const innermost = controls => unique(controls.filter(el => !controls.some(other => other !== el && el.contains(other))));
+    // Prefer the actual labelled control, including when the toolbar is
+    // a sibling of the editor or the button has an unlabeled icon child.
+    const named = [...document.querySelectorAll(selector)].filter(el => enabled(el) && identifies(el));
+    if (named.length) return innermost(named);
+    const candidates = root => [...root.querySelectorAll(selector)].filter(el => enabled(el) && triggerLabel(el));
+    for (let root = prompt.parentElement, depth = 0; root && depth < 12; root = root.parentElement, depth++) {
+      const controls = candidates(root);
+      if (controls.length) {
+        const match = innermost(controls);
+        if (match) return match;
+      }
     }
-    return null;
+    // If the composer and toolbar have separate DOM roots, match only
+    // a unique button near the composer, never a model name in chat text.
+    const bounds = prompt.getBoundingClientRect();
+    const near = candidates(document).filter(el => {
+      const rect = el.getBoundingClientRect();
+      return Math.abs(rect.top - bounds.top) < 160 && rect.left >= bounds.left - 30;
+    });
+    return innermost(near);
   }
   function modelRow(root, label, subtitle) {
     const matches = [...root.querySelectorAll(MODEL_ROWS)].filter(el => enabled(el) &&
@@ -152,6 +176,10 @@
       const menu = modelMenu();
       if (Date.now() - lastAction < 350) { await sleep(150); continue; }
       if (!menu) {
+        if (!verified && trigger.getAttribute("aria-expanded") === "true") {
+          report("model-menu-not-found");
+          await sleep(150); continue;
+        }
         if (verified && triggerIsNeon(trigger)) return true;
         verified = false;
         report("opening-model-menu");
