@@ -8,10 +8,10 @@
   const CONTROL = 'button, [role="button"], [role="option"], [role="menuitem"], [role="combobox"], [tabindex="0"]';
   const APPS = new Set(["Clodex", "Goldengoose", "Agentbox", "Origo"]);
   const normalize = text => (text || "").replace(/\s+/g, " ").trim();
-  const text = el => normalize(el.innerText || el.textContent);
-  const visible = el => !!el && el.getClientRects().length > 0 &&
-    getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).display !== "none" &&
-    !el.closest('[aria-hidden="true"], [inert]');
+  const text = el => normalize(el?.innerText || el?.textContent);
+  const rendered = el => !!el && el.getClientRects().length > 0 &&
+    getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).display !== "none";
+  const visible = el => rendered(el) && !el.closest('[aria-hidden="true"], [inert]');
   const enabled = el => visible(el) && !el.disabled && el.getAttribute("aria-disabled") !== "true";
   const exact = (root, selector, label) => [...root.querySelectorAll(selector)].filter(el =>
     visible(el) && (text(el) === label || normalize(el.getAttribute("aria-label")) === label));
@@ -61,7 +61,7 @@
     return null;
   }
   function composer() {
-    const selectors = ['rich-textarea .ql-editor[contenteditable="true"]', 'rich-textarea [contenteditable="true"]', '.ql-editor[contenteditable="true"][role="textbox"]', '[contenteditable="true"][aria-label="Enter a prompt here"]', 'textarea[aria-label="Enter a prompt here"]'];
+    const selectors = ['rich-textarea .ql-editor[contenteditable="true"]', 'rich-textarea [contenteditable="true"]', '.ql-editor[contenteditable="true"][role="textbox"]', '[contenteditable="true"][aria-label="Enter a prompt here"]', 'textarea[aria-label="Enter a prompt here"]', '.ql-editor[contenteditable="true"]', '[contenteditable="true"][aria-label="Ask Gemini"]', '[contenteditable="true"][data-placeholder="Ask Gemini"]', 'textarea[placeholder="Ask Gemini"]', '[contenteditable="true"][role="textbox"]'];
     for (const selector of selectors) {
       const found = [...document.querySelectorAll(selector)].filter(visible);
       if (found.length) return unique(found);
@@ -89,7 +89,7 @@
     }
   }
   function sendButton(prompt) {
-    const selector = 'button[aria-label="Send message"], button[aria-label="Send prompt"], button[aria-label="Send"], button.send-button, button[data-testid="send-button"]';
+    const selector = 'button[aria-label="Send message"], button[aria-label="Send prompt"], button[aria-label="Send"], button.send-button, button[data-testid="send-button"], button[data-test-id="send-button"]';
     for (let root = prompt.parentElement, depth = 0; root && depth < 9; root = root.parentElement, depth++) {
       const buttons = [...root.querySelectorAll(selector)].filter(enabled);
       if (buttons.length) return unique(buttons);
@@ -99,15 +99,19 @@
   // Normal Gemini and Clodex require explicit model + reasoning selection.
   // The collapsed picker shows only the model; verify effort in the open menu.
   const MODEL_LABELS = new Set(["Auto", "Hydrogen", "Neon"]);
-  const MODEL_ROWS = '[role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], button, [role="button"]';
-  function triggerIsNeon(trigger) {
-    return !!trigger && (text(trigger) === "Neon" || exact(trigger, 'span,div', "Neon").length > 0);
+  const MODEL_ROWS = '[role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], button, [role="button"], [mat-menu-item], [tabindex="0"]';
+  function triggerLabel(trigger) {
+    if (!trigger) return "";
+    const label = text(trigger).replace(/\s*(?:expand_more|expand_less|keyboard_arrow_down|keyboard_arrow_up|arrow_drop_down|arrow_drop_up|chevron_down|chevron_up)\s*$/i, "").trim();
+    if (MODEL_LABELS.has(label)) return label;
+    const names = [...new Set([...trigger.querySelectorAll('span,div')].filter(visible).map(text).filter(name => MODEL_LABELS.has(name)))];
+    return names.length === 1 ? names[0] : "";
   }
+  function triggerIsNeon(trigger) { return triggerLabel(trigger) === "Neon"; }
   function modelTrigger(prompt) {
     for (let root = prompt.parentElement, depth = 0; root && depth < 9; root = root.parentElement, depth++) {
       const controls = [...root.querySelectorAll('button, [role="button"], [role="combobox"]')].filter(el =>
-        enabled(el) && (MODEL_LABELS.has(text(el)) ||
-          [...el.querySelectorAll('span,div')].some(child => visible(child) && MODEL_LABELS.has(text(child)))));
+        enabled(el) && (triggerLabel(el) || ['bard-mode-menu-button','model-selector-button','model-picker-button'].includes(el.getAttribute("data-test-id"))));
       if (controls.length) return unique(controls.filter(el => !controls.some(other => other !== el && el.contains(other))));
     }
     return null;
@@ -119,7 +123,7 @@
     return unique(matches.filter(el => !matches.some(other => other !== el && el.contains(other))));
   }
   function modelMenu() {
-    const candidates = [...document.querySelectorAll('[role="menu"], [role="listbox"], .cdk-overlay-pane, mat-menu-panel, .mat-mdc-menu-panel')]
+    const candidates = [...document.querySelectorAll('[role="menu"], [role="listbox"], .cdk-overlay-pane, mat-menu-panel, .mat-mdc-menu-panel, .mat-menu-panel, [popover]')]
       .filter(el => visible(el) && modelRow(el, "Deeper analysis", "4 Neon"));
     return unique(candidates.filter(el => !candidates.some(other => other !== el && el.contains(other))));
   }
@@ -133,33 +137,37 @@
     if (["checked", "selected"].includes(row.getAttribute("data-state"))) return true;
     // Gemini's menu displays a checkmark beside the selected rows.
     return [...row.querySelectorAll('mat-icon, [data-mat-icon-name], [data-icon], [aria-label], svg, .checkmark, .check-icon, .selected-icon')].some(el =>
-      visible(el) && [text(el), el.getAttribute("data-mat-icon-name"), el.getAttribute("data-icon"),
+      rendered(el) && [text(el), el.getAttribute("data-mat-icon-name"), el.getAttribute("data-icon"),
         el.getAttribute("aria-label"), el.getAttribute("class")].some(value =>
         /^(?:check|checkmark|check_circle|done|selected|check-icon|selected-icon|✓|✔)$/i.test(normalize(value))));
   }
-  async function selectNeon(prompt, deadline, connector, effort) {
+  async function selectNeon(prompt, deadline, connector, effort, report) {
     // Some menu choices close the overlay and some leave it open.
     // Reopen as necessary, and require a fresh checked reasoning row after any click.
     let lastAction = -Infinity;
     let verified = false;
     while (Date.now() < deadline && contextReady(connector)) {
       const trigger = modelTrigger(prompt);
-      if (!trigger) { await sleep(150); continue; }
+      if (!trigger) { report("model-trigger-not-found"); await sleep(150); continue; }
       const menu = modelMenu();
       if (Date.now() - lastAction < 350) { await sleep(150); continue; }
       if (!menu) {
         if (verified && triggerIsNeon(trigger)) return true;
         verified = false;
+        report("opening-model-menu");
         trigger.click();
         lastAction = Date.now();
       } else {
         const neon = modelRow(menu, "Deeper analysis", "4 Neon");
         const reasoning = modelRow(menu, effort, effort === "High" ? "Extra thorough" : "Balanced depth");
         if (!checked(neon)) {
+          report(neon ? "selecting-neon" : "neon-row-not-found");
           if (neon) { neon.click(); lastAction = Date.now(); }
         } else if (!checked(reasoning)) {
+          report(reasoning ? "selecting-reasoning" : "reasoning-row-not-found");
           if (reasoning) { reasoning.click(); lastAction = Date.now(); }
         } else {
+          report("model-verified");
           verified = true;
           trigger.click();
           lastAction = Date.now();
@@ -173,6 +181,25 @@
     return connector ? selectedApp() === connector :
       !picker() && !selectedApp() && /^\/u\/1\/app\/?$/.test(location.pathname);
   }
+  // Failure is intentionally visible instead of silently swallowing a search.
+  // Record only fixed stage codes; never include the prompt, URL, or token.
+  let stage = "requesting-approval";
+  function report(next) {
+    if (stage === next) return;
+    stage = next;
+    chrome.runtime.sendMessage({ type: "autosend-diagnostic", stage }).catch(() => {});
+  }
+  function failed() {
+    console.warn("[Gemini Auto-Send] Not sent:", stage);
+    if (!document.body) { document.addEventListener?.("DOMContentLoaded", failed, { once: true }); return; }
+    if (typeof document.createElement !== "function") return;
+    const notice = document.createElement("div");
+    notice.setAttribute("role", "status");
+    notice.textContent = "Gemini Auto-Send: " + stage + ". Prompt not sent. Click to dismiss.";
+    notice.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#302b27;color:#fff;border:1px solid #8d7a65;border-radius:10px;padding:12px 16px;font:13px system-ui;cursor:pointer;max-width:340px";
+    notice.addEventListener("click", () => notice.remove(), { once: true });
+    document.body.append(notice);
+  }
   async function run({ query, connector }) {
     const effort = connector === "Clodex" ? "High" : connector === null ? "Medium" : null;
     const deadline = Date.now() + 25000;
@@ -180,6 +207,7 @@
     while (Date.now() < deadline) {
       if (connector) {
         if (selectedApp() !== connector) {
+          report("waiting-for-connector");
           selectedAt = null;
           modelReady = false;
           const dialog = picker();
@@ -190,36 +218,41 @@
         if (selectedAt === null) selectedAt = Date.now();
         if (Date.now() - selectedAt < 800) { await sleep(150); continue; }
       } else if (!contextReady(connector)) {
+        report("waiting-for-normal-chat");
         modelReady = false;
         await sleep(150); continue;
       }
       const prompt = composer();
-      if (!prompt) { await sleep(150); continue; }
-      if (effort && !modelReady) {
-        if (!await selectNeon(prompt, deadline, connector, effort)) break;
-        modelReady = true;
-        continue;
-      }
+      if (!prompt) { report("composer-not-found"); await sleep(150); continue; }
       const current = promptText(prompt);
-      if (current && current !== query) break;
+      if (current && current !== query) { report("different-draft"); break; }
+      // Fill first; if model detection fails, leave the exact draft for manual use.
       if (!current) {
+        report(inserted ? "waiting-for-draft" : "filling-composer");
         if (!inserted) { inserted = true; insert(prompt, query); }
         await sleep(150); continue;
+      }
+      if (effort && !modelReady) {
+        if (!await selectNeon(prompt, deadline, connector, effort, report)) break;
+        modelReady = true;
+        continue;
       }
       const send = sendButton(prompt);
       if (send && promptText(prompt) === query && contextReady(connector) &&
           (!effort || (modelReady && !modelMenu() && triggerIsNeon(modelTrigger(prompt))))) {
-        send.click(); // exactly one attempt; never retry a possibly successful send
+        send.click();
+        report("send-clicked");
         return;
       }
+      report("waiting-for-send");
       await sleep(150);
     }
-    console.warn("[Gemini Auto-Send] Not sent: connector, model/reasoning, composer or send control could not be verified.");
+    failed();
   }
   chrome.runtime.sendMessage({ type: "autosend-approval" }).then(reply => {
-    if (reply?.approved !== true || typeof reply.query !== "string" || !reply.query.trim()) return;
+    if (reply?.approved !== true || typeof reply.query !== "string" || !reply.query.trim()) { report("navigation-not-approved"); failed(); return; }
     if (reply.connector !== null && !APPS.has(reply.connector)) return;
     if (initial.searchParams.get("q")?.trim() !== reply.query) return;
     return run(reply);
-  }).catch(() => console.warn("[Gemini Auto-Send] Authorization or UI operation failed; not retrying."));
+  }).catch(() => { report("extension-or-ui-error"); failed(); });
 })();

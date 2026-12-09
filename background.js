@@ -12,6 +12,8 @@ const APPROVAL_TTL_MS = 30000;
 const APPROVAL_WAIT_ATTEMPTS = 20;
 const APPROVAL_WAIT_MS = 100;
 const pendingApprovals = new Set();
+const diagnosticStages = new Set(["navigation-not-approved", "waiting-for-connector", "waiting-for-normal-chat", "composer-not-found", "different-draft", "waiting-for-draft", "filling-composer", "model-trigger-not-found", "opening-model-menu", "selecting-neon", "neon-row-not-found", "selecting-reasoning", "reasoning-row-not-found", "model-verified", "waiting-for-send", "send-clicked", "extension-or-ui-error"]);
+
 let secretPromise;
 let setupOpened = false;
 
@@ -133,6 +135,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         ...Object.entries(APPS).map(([shortcut, name]) => ({ name: `Gemini + ${name}`, shortcut, url: `https://gemini.google.com${DEV_ROUTE}?connector=${shortcut}&q=%s&autosend=${secret}` }))
       ] }))
       .catch(() => respond({ error: "Could not load the setup URL. Reload this page." }));
+    return true;
+  }
+
+  if (message?.type === "autosend-diagnostic" && sender.id === chrome.runtime.id &&
+      sender.frameId === 0 && sender.tab && sender.documentId &&
+      sender.url?.startsWith("https://gemini.google.com/") && diagnosticStages.has(message.stage)) {
+    chrome.storage.local.set({ lastDiagnostic: { stage: message.stage, at: Date.now() } })
+      .then(() => respond({ ok: true })).catch(() => respond({ ok: false }));
     return true;
   }
 

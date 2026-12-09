@@ -22,7 +22,7 @@ Type a shortcut, Space/Tab, your prompt, Enter. The extension opens account slot
 
 The setup generates a 128-bit random per-profile token. The worker checks the token, exact route, connector allowlist, and genuine browser omnibox transition, excluding redirects. A single-use approval is tied to the exact document and expires after 30 seconds. The content script cannot read the stored token directly. Never share the setup URLs. URLs are visible to the destination site and may be recorded in browser history. The extension has no permissions for other sites and no external telemetry.
 
-The script never overwrites a different draft, sends with an unconfirmed connector, retries a send, or auto-approves tool execution. If Gemini changes its DOM, the extension fails closed and logs a warning in the browser console. It does not switch to another app if a different connector is already selected and no app picker is shown.
+The script never overwrites a different draft, sends with an unconfirmed connector, retries a send, or auto-approves tool execution. If Gemini changes its DOM, the extension fails closed, leaves an already-filled draft intact, displays the failing stage in a dismissible notice and logs a warning in the browser console. It does not switch to another app if a different connector is already selected and no app picker is shown.
 
 ## Verification
 

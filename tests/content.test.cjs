@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(require('node:path').join(__dirname,'../content.js'),'utf8');
 const SECRET = 'abcdef0123456789abcdef0123456789';
-function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false}={}) {
+function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false}={}) {
   let time=0, clicks=0, sends=[], warnings=[], modelActions=[], menuOpen=false;
   const dev=connector!==null;
   const url=new URL(`https://gemini.google.com/u/1/${dev?'devmode':'app'}?q=${encodeURIComponent(query)}&autosend=${SECRET}`);
@@ -22,7 +22,7 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   option.click=()=>{clicks++;if(switchWorks){selected=offered;dialog=false}};
   const prompt=new TextArea();const send=new El('Send message');send.click=()=>sends.push({draft,selected,model,reasoning,at:time});
   const trigger=new El();
-  Object.defineProperty(trigger,'innerText',{get(){return model}});
+  Object.defineProperty(trigger,'innerText',{get(){return model+(triggerIcon?' expand_more':'')}});
   trigger.click=()=>{menuOpen=!menuOpen;modelActions.push('menu')};
   const neon=new El('Deeper analysis 4 Neon'), high=new El('High Extra thorough'), medium=new El('Medium Balanced depth');
   neon.getAttribute=key=>key==='aria-checked'?String(model==='Neon'):null;
@@ -41,7 +41,7 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   }};
   const window={};
   const context=vm.createContext({window,location:url,document,URL,HTMLTextAreaElement:TextArea,Event:class{},getComputedStyle:()=>({visibility:'visible',display:'block',cursor:'pointer'}),chrome:{runtime:{sendMessage:async()=>({approved,query,connector})}},console:{warn:msg=>warnings.push(msg)},Date:class extends Date{static now(){return time}},setTimeout(fn,ms){time+=ms;setImmediate(fn)}});
-  return {clicks:()=>clicks,sends,warnings,modelActions,async execute(){vm.runInContext(source,context);await new Promise(r=>setTimeout(r,35))}};
+  return {clicks:()=>clicks,sends,warnings,modelActions,getDraft:()=>draft,async execute(){vm.runInContext(source,context);await new Promise(r=>setTimeout(r,35))}};
 }
 test('selects Clodex then sends once after selection settles',async()=>{const p=page();await p.execute();assert.equal(p.clicks(),1);assert.equal(p.sends.length,1);assert.equal(p.sends[0].selected,'Clodex');assert.ok(p.sends[0].at>=800);await p.execute();assert.equal(p.sends.length,1)});
 test('works with each requested connector',async()=>{for(const connector of ['Goldengoose','Agentbox','Origo']){const p=page({connector,offered:connector});await p.execute();assert.equal(p.sends[0]?.selected,connector)}});
@@ -59,3 +59,7 @@ test('other connectors never touch model picker',async()=>{for(const connector o
 test('normal Gemini forces Neon Medium without selecting an app',async()=>{const p=page({connector:null,model:'Hydrogen',reasoning:'High'});await p.execute();assert.equal(p.sends.length,1);assert.equal(p.sends[0].model,'Neon');assert.equal(p.sends[0].reasoning,'Medium');assert.equal(p.clicks(),0);assert.deepEqual(p.modelActions.filter(a=>a!=='menu'),['Neon','Medium'])});
 test('normal Gemini verifies existing Neon Medium',async()=>{const p=page({connector:null,model:'Neon',reasoning:'Medium'});await p.execute();assert.equal(p.sends.length,1);assert.deepEqual(p.modelActions,['menu','menu'])});
 test('normal Gemini fails closed if Medium cannot be confirmed',async()=>{const p=page({connector:null,reasoningWorks:false});await p.execute();assert.equal(p.sends.length,0)});
+
+test('normal Gemini recognizes model trigger with Material icon text',async()=>{const p=page({connector:null,triggerIcon:true});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium')});
+test('normal Gemini leaves the exact filled draft on model detection failure',async()=>{const p=page({connector:null,hideModel:true});await p.execute();assert.equal(p.getDraft(),'hello');assert.equal(p.sends.length,0)});
+test('rejected navigation does not fill a draft',async()=>{const p=page({connector:null,approved:false});await p.execute();assert.equal(p.getDraft(),'');assert.equal(p.sends.length,0)});
