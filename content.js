@@ -97,17 +97,34 @@
     return null;
   }
   // Normal Gemini and Clodex require explicit model + reasoning selection.
-  // The collapsed picker shows only the model; verify effort in the open menu.
+  // Prefer the collapsed picker’s explicit effort label when Gemini exposes it.
   const MODEL_LABELS = new Set(["Auto", "Hydrogen", "Neon"]);
   const MODEL_ROWS = '[role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], button, [role="button"], [mat-menu-item], [tabindex="0"]';
   function triggerLabel(trigger) {
     if (!trigger) return "";
     const label = text(trigger).replace(/\s*(?:expand_more|expand_less|keyboard_arrow_down|keyboard_arrow_up|arrow_drop_down|arrow_drop_up|chevron_down|chevron_up)\s*$/i, "").trim();
     if (MODEL_LABELS.has(label)) return label;
+    const combined = label.match(/^(?:4\s+)?(Neon|Hydrogen)(?:\s*[:·–-]\s*|\s+)(?:Low|Medium|High)(?:\s+reasoning)?$/i);
+    if (combined) return combined[1][0].toUpperCase() + combined[1].slice(1).toLowerCase();
     const names = [...new Set([...trigger.querySelectorAll('span,div,p,strong')].filter(visible).map(text).filter(name => MODEL_LABELS.has(name)))];
     return names.length === 1 ? names[0] : "";
   }
   function triggerIsNeon(trigger) { return triggerLabel(trigger) === "Neon"; }
+  function triggerEffort(trigger) {
+    if (!trigger) return null;
+    for (const value of [text(trigger), trigger.getAttribute("aria-label"), trigger.getAttribute("title"),
+      trigger.getAttribute("data-tooltip"), trigger.getAttribute("mattooltip"), trigger.getAttribute("data-effort"),
+      trigger.getAttribute("data-reasoning")]) {
+      const match = normalize(value).match(/\b(?:Neon\s*(?:[:·–-]\s*)?|reasoning\s*[:=]?\s*)(Low|Medium|High)\b/i) ||
+        normalize(value).match(/^(Low|Medium|High)$/i);
+      if (match) return match[1][0].toUpperCase() + match[1].slice(1).toLowerCase();
+    }
+    return null;
+  }
+  function matchingNeon(trigger, effort) {
+    const actual = triggerEffort(trigger);
+    return triggerIsNeon(trigger) && (!actual || actual === effort);
+  }
   function modelTrigger(prompt) {
     // Gemini's model button has a "Switch model" tooltip and can live
     // outside the rich-text editor's component subtree.
@@ -166,22 +183,36 @@
         /^(?:check|checkmark|check_circle|done|selected|check-icon|selected-icon|✓|✔)$/i.test(normalize(value))));
   }
   async function selectNeon(prompt, deadline, connector, effort, report) {
-    // Some menu choices close the overlay and some leave it open.
-    // Reopen as necessary, and require a fresh checked reasoning row after any click.
+    // Selecting the final effort normally closes Gemini's menu automatically.
+    // Treat that close as acknowledgement of the exact row click; do not
+    // reopen just to verify it. If the collapsed control exposes effort,
+    // require it to agree. A still-open menu must show the checked row.
     let lastAction = -Infinity;
     let verified = false;
+    let effortClicked = false;
     while (Date.now() < deadline && contextReady(connector)) {
       const trigger = modelTrigger(prompt);
       if (!trigger) { report("model-trigger-not-found"); await sleep(150); continue; }
       const menu = modelMenu();
       if (Date.now() - lastAction < 350) { await sleep(150); continue; }
       if (!menu) {
+        if (effortClicked || verified) {
+          if (trigger.getAttribute("aria-expanded") !== "true" && matchingNeon(trigger, effort)) {
+            report("model-verified");
+            return true;
+          }
+          // Wait for the collapsed composer to settle, never toggle it again.
+          await sleep(150); continue;
+        }
+        if (triggerIsNeon(trigger) && triggerEffort(trigger) === effort &&
+            trigger.getAttribute("aria-expanded") !== "true") {
+          report("model-verified");
+          return true;
+        }
         if (!verified && trigger.getAttribute("aria-expanded") === "true") {
           report("model-menu-not-found");
           await sleep(150); continue;
         }
-        if (verified && triggerIsNeon(trigger)) return true;
-        verified = false;
         report("opening-model-menu");
         trigger.click();
         lastAction = Date.now();
@@ -193,7 +224,7 @@
           if (neon) { neon.click(); lastAction = Date.now(); }
         } else if (!checked(reasoning)) {
           report(reasoning ? "selecting-reasoning" : "reasoning-row-not-found");
-          if (reasoning) { reasoning.click(); lastAction = Date.now(); }
+          if (reasoning && !effortClicked) { effortClicked = true; reasoning.click(); lastAction = Date.now(); }
         } else {
           report("model-verified");
           verified = true;
@@ -267,7 +298,7 @@
       }
       const send = sendButton(prompt);
       if (send && promptText(prompt) === query && contextReady(connector) &&
-          (!effort || (modelReady && !modelMenu() && triggerIsNeon(modelTrigger(prompt))))) {
+          (!effort || (modelReady && !modelMenu() && matchingNeon(modelTrigger(prompt), effort)))) {
         send.click();
         report("send-clicked");
         return;

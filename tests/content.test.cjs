@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(require('node:path').join(__dirname,'../content.js'),'utf8');
 const SECRET = 'abcdef0123456789abcdef0123456789';
-function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false, detachedTrigger=false}={}) {
+function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false, detachedTrigger=false, exposeEffort=false, wrongEffortOnClose=false}={}) {
   let time=0, clicks=0, sends=[], warnings=[], modelActions=[], menuOpen=false;
   const dev=connector!==null;
   const url=new URL(`https://gemini.google.com/u/1/${dev?'devmode':'app'}?q=${encodeURIComponent(query)}&autosend=${SECRET}`);
@@ -22,16 +22,16 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   option.click=()=>{clicks++;if(switchWorks){selected=offered;dialog=false}};
   const prompt=new TextArea();const send=new El('Send message');send.click=()=>sends.push({draft,selected,model,reasoning,at:time});
   const trigger=new El();
-  Object.defineProperty(trigger,'innerText',{get(){return model+(triggerIcon?' expand_more':'')}});
+  Object.defineProperty(trigger,'innerText',{get(){return model+(exposeEffort&&model==='Neon'?' '+reasoning:'')+(triggerIcon?' expand_more':'')}});
   if(detachedTrigger) trigger.getAttribute=key=>key==='aria-label'?'Switch model':null;
   trigger.click=()=>{menuOpen=!menuOpen;modelActions.push('menu')};
   const neon=new El('Deeper analysis 4 Neon'), high=new El('High Extra thorough'), medium=new El('Medium Balanced depth');
   neon.getAttribute=key=>key==='aria-checked'?String(model==='Neon'):null;
   high.getAttribute=key=>key==='aria-checked'?String(reasoning==='High'):null;
   medium.getAttribute=key=>key==='aria-checked'?String(reasoning==='Medium'):null;
-  medium.click=()=>{modelActions.push('Medium');if(reasoningWorks){reasoning='Medium';if(closeOnChoice)menuOpen=false}};
+  medium.click=()=>{modelActions.push('Medium');if(reasoningWorks){reasoning=wrongEffortOnClose?'Low':'Medium';if(closeOnChoice)menuOpen=false}};
   neon.click=()=>{modelActions.push('Neon');if(modelWorks){model='Neon';reasoning='Low';if(closeOnChoice)menuOpen=false}};
-  high.click=()=>{modelActions.push('High');if(reasoningWorks){reasoning='High';if(closeOnChoice)menuOpen=false}};
+  high.click=()=>{modelActions.push('High');if(reasoningWorks){reasoning=wrongEffortOnClose?'Low':'High';if(closeOnChoice)menuOpen=false}};
   const modelMenu=new El('',[neon,high,medium]);modelMenu.querySelectorAll=()=>[neon,high,medium];
   const wrapper=new El('',[prompt,send,trigger]);wrapper.querySelectorAll=selector=>selector.startsWith('button,')?(hideModel||detachedTrigger?[]:[trigger]):canSend?[send]:[];
   const document={querySelectorAll(selector){
@@ -67,3 +67,10 @@ test('normal Gemini leaves the exact filled draft on model detection failure',as
 test('rejected navigation does not fill a draft',async()=>{const p=page({connector:null,approved:false});await p.execute();assert.equal(p.getDraft(),'');assert.equal(p.sends.length,0)});
 
 test('locates a separate toolbar via Switch model accessibility label',async()=>{const p=page({connector:null,detachedTrigger:true});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium')});
+
+test('Neon Low to Medium opens the model menu exactly once',async()=>{const p=page({connector:null,model:'Neon'});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium');assert.deepEqual(p.modelActions,['menu','Medium'])});
+test('Neon Low to High opens the model menu exactly once',async()=>{const p=page({model:'Neon'});await p.execute();assert.equal(p.sends[0]?.reasoning,'High');assert.deepEqual(p.modelActions,['menu','High'])});
+test('explicit Neon Medium composer label skips the menu altogether',async()=>{const p=page({connector:null,model:'Neon',reasoning:'Medium',exposeEffort:true});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium');assert.deepEqual(p.modelActions,[])});
+test('explicit Neon Medium label after selection avoids reopening',async()=>{const p=page({connector:null,model:'Neon',exposeEffort:true});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium');assert.deepEqual(p.modelActions,['menu','Medium'])});
+test('does not send when collapsed composer contradicts clicked effort',async()=>{const p=page({connector:null,model:'Neon',exposeEffort:true,wrongEffortOnClose:true});await p.execute();assert.equal(p.sends.length,0);assert.deepEqual(p.modelActions,['menu','Medium'])});
+test('switching from Hydrogen still reopens if selecting Neon closes the menu',async()=>{const p=page({connector:null,model:'Hydrogen'});await p.execute();assert.equal(p.sends[0]?.reasoning,'Medium');assert.deepEqual(p.modelActions,['menu','Neon','menu','Medium'])});

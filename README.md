@@ -16,7 +16,7 @@ A dependency-free Chromium MV3 extension based on the existing ChatGPT Auto-Send
 | ga | Agentbox |
 | go | Origo |
 
-Type a shortcut, Space/Tab, your prompt, Enter. The extension opens account slot 1 (`/u/1/`), selects the exact app in Developer Mode when requested, waits for the header to confirm the selection, fills the empty composer and clicks Send once. For normal Gemini and Clodex, the extension selects Deeper analysis (4 Neon) with Medium and High reasoning respectively, verifies both checkmarks, and closes the model menu before sending. If these settings cannot be confirmed, it does not send. Other shortcuts preserve the current model and reasoning. The sidebar remains open. Regular Gemini does not select an app.
+Type a shortcut, Space/Tab, your prompt, Enter. The extension opens account slot 1 (`/u/1/`), selects the exact app in Developer Mode when requested, waits for the header to confirm the selection, fills the empty composer and clicks Send once. For normal Gemini and Clodex, the extension selects Deeper analysis (4 Neon) with Medium and High reasoning respectively, checks the model and effort in the menu or collapsed composer, and avoids reopening the menu after an effort selection closes it. When the collapsed button only displays Neon, the automatic close following the exact effort-row click is treated as acknowledgement; an explicit contradictory effort or an unchecked row in a still-open menu prevents sending. Other shortcuts preserve the current model and reasoning. The sidebar remains open. Regular Gemini does not select an app.
 
 ## Safety
 
@@ -26,4 +26,4 @@ The script never overwrites a different draft, sends with an unconfirmed connect
 
 ## Verification
 
-`node --test tests/*.test.cjs` checks navigation authorization, replay protection, connector selection and fail-closed behavior using simulated DOM fixtures. Live signed-in Gemini/Dia testing and unpacked installation remain to be done. The DOM selectors are inferred from the provided screenshots and common Gemini composer selectors.
+`node --test tests/*.test.cjs` checks navigation authorization, replay protection, connector selection and fail-closed behavior using simulated DOM fixtures. The user confirmed regular Gemini auto-send works in signed-in Dia on v0.3.2. The single-open optimization and connector shortcuts still require live verification. The DOM selectors are inferred from the provided screenshots and common Gemini composer selectors.
