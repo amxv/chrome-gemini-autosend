@@ -1,64 +1,90 @@
 # Gemini Auto-Send for Chrome
 
-A dependency-free Chromium MV3 extension based on the existing ChatGPT Auto-Send design. It uses Gemini's normal composer or Developer Mode with a named MCP connector.
+Send prompts to Gemini directly from your browser's address bar. Type a shortcut, press Space or Tab, enter your prompt, and hit Enter. The extension opens Gemini, selects your preferred model or MCP connector, and sends the prompt automatically.
 
-## Install
+Works with Chrome and other Chromium browsers, including Dia. No dependencies, API keys, or build step.
 
-1. Copy the example configuration: `cp config.example.json config.json`. Edit `config.json` for your Google account and connector names.
-2. Open `chrome://extensions` (or the equivalent in another Chromium browser, such as `dia://extensions`). Enable Developer mode and click Load unpacked.
-3. Select this directory. The extension's setup page opens automatically. It can also be reopened from Details > Extension options.
-4. Open the browser's site search settings (`chrome://settings/searchEngines`, or the Dia equivalent), and add each desired shortcut using the private URL from setup.
+## Quick start
 
-The included example defines two shortcuts:
+```sh
+git clone https://github.com/amxv/chrome-gemini-autosend.git
+cd chrome-gemini-autosend
+cp config.example.json config.json
+```
 
-| Shortcut | Mode |
-| --- | --- |
-| g | Gemini, 4 Neon / Medium |
-| gc | Clodex, 4 Neon / High |
+1. Edit `config.json` to match your Google account and any MCP connectors you use.
+2. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked**. Select the cloned folder.
+3. Copy the private shortcut URLs from the extension's setup page.
+4. Open `chrome://settings/searchEngines`. Under **Site search**, add each shortcut with its corresponding URL.
 
-Type a shortcut, Space/Tab, your prompt, Enter. Connector shortcuts transfer the approved query through extension session storage to a clean Developer Mode URL, without shortcut parameters. If Gemini restores a previously selected connector, the extension exits and reopens Developer Mode once, then requires a fresh selection in the app picker. It sets any requested model before filling the original prompt; no app mentions are inserted. Normal chat keeps immediate autofill. The sidebar remains open.
+You're ready to go. The example configuration includes:
+
+| Shortcut | Opens | Model |
+| --- | --- | --- |
+| `g` | Gemini | Neon / Medium |
+| `gc` | Gemini with Clodex | Neon / High |
+
+Try typing `g`, pressing Space, then entering `Explain how Git worktrees work` and pressing Enter.
 
 ## Configuration
 
-All settings live in `config.json`, a local, Git-ignored text file in the unpacked extension directory. No source edits or build step are needed. The checked-in `config.example.json` is the starting template. The per-profile authorization token remains in browser extension storage, not in the file.
+Edit `config.json` to customize your shortcuts. This file is ignored by Git, so your settings stay local.
+
+| Setting | Purpose |
+| --- | --- |
+| `accountIndex` | Google account slot: `0` is the first account, `1` is the second. |
+| `normal.shortcut` | Keyword for regular Gemini chat. |
+| `normal.model` | Default model and reasoning level. |
+| `connectors` | Shortcut-to-MCP-connector mappings, with optional model settings. |
+
+### Add an MCP connector
+
+Add an entry inside the `connectors` object:
 
 ```json
-{
-  "accountIndex": 1,
-  "normal": {
-    "shortcut": "g",
-    "model": {
-      "name": "Neon",
-      "label": "Deeper analysis",
-      "subtitle": "4 Neon",
-      "effort": "Medium",
-      "effortSubtitle": "Balanced depth"
-    }
-  },
-  "connectors": {
-    "work": {
-      "name": "My Work App",
-      "model": null
-    }
-  }
+"work": {
+  "name": "My Work App",
+  "model": null
 }
 ```
 
-- `accountIndex`: Google account slot in the Gemini URL (0 = first account, 1 = second).
-- `normal.shortcut`: normal Gemini site-search keyword.
-- `connectors`: maps site-search keywords to exact Gemini Developer Mode app names and model policies. Use an empty object for no connectors. Keywords must be unique (case-insensitive) and use 1–32 ASCII letters, digits, underscores or hyphens. Multiple keywords may target the same exact app name with different model policies.
-- `model`: `null` preserves the current model and reasoning, or specify a policy. `name` is the model name displayed in the collapsed selector; `label` and `subtitle` are the visible model menu row texts. `effort` is Low, Medium, High, or `null` (choose only the model); `effortSubtitle` is the visible reasoning row subtitle, or an empty string if absent or effort is null. These labels must match the Gemini UI; changing them does not unlock unavailable models. If selection cannot be confirmed, the extension stops instead of sending.
+Use the exact app name shown in Gemini Developer Mode. Set `model` to `null` to keep the current model and reasoning, or use a policy like the one below. Use `{}` for `connectors` if you do not use MCP. Shortcuts must be unique (case-insensitive), 1–32 characters, and contain only letters, digits, underscores or hyphens.
 
-After editing the file, reload the unpacked extension from `chrome://extensions` or `dia://extensions`. Open Extension options to see the generated URLs. Update the browser site-search entries if you change the account index or a shortcut keyword; model and connector display-name changes with unchanged keywords do not require new URLs. Existing installations upgrading from 0.3.x should copy the example to config.json before reloading. Keep your existing local config.json when upgrading to preserve your custom shortcuts and model preferences. Do not uninstall/reinstall the extension, which may reset the token.
+### Choose a model
 
-Missing or invalid configuration disables new approvals and displays a setup error. No config file should contain credentials or endpoint URLs.
+```json
+{
+  "name": "Neon",
+  "label": "Deeper analysis",
+  "subtitle": "4 Neon",
+  "effort": "Medium",
+  "effortSubtitle": "Balanced depth"
+}
+```
 
-## Safety
+`name` is the model selector's displayed name. `label` and `subtitle` identify its menu row. Set `effort` to `Low`, `Medium`, `High`, or `null` for model selection only. Match the visible reasoning subtitle in `effortSubtitle`, or use `""` when absent or effort is `null`. Use `model: null` to leave both unchanged.
 
-The setup generates a 128-bit random per-profile token. The worker checks the token, exact route, connector allowlist, and genuine browser omnibox transition, excluding redirects. A single-use approval is tied to the exact document and expires after 30 seconds. Connector handoffs are bound to the same tab, the next top-level document, the exact clean URL and a 10-second expiry. A reset requires a document-bound single-use ticket and the tab to have actually exited to the normal app. The content script cannot read the stored token directly. **Never share setup URLs or use these shortcuts for passwords, credentials, or other sensitive prompts.** Both the token and prompt appear in the initial URL, which is visible to the destination site and may be recorded in browser history. The extension has no permissions for other sites and no external telemetry.
+After editing, reload the extension at `chrome://extensions`. If you change the account slot or shortcut keywords, update the browser's site-search URLs using **Extension options**. Model changes do not require new URLs.
 
-The script never overwrites a different draft, sends with an unconfirmed connector, retries a send, or auto-approves tool execution. If Gemini changes its DOM, the extension fails closed, leaves an already-filled draft intact, displays the failing stage in a dismissible notice and logs a warning in the browser console. Restored connector state is never accepted as fresh attachment.
+## Privacy and safety
 
-## Verification
+- Only authorized address-bar navigations can trigger auto-send.
+- Access is limited to Gemini; there is no external telemetry.
+- The extension checks connector and model selection, avoids overwriting unrelated drafts, and never auto-approves MCP tool calls.
+- A random per-profile token protects shortcut URLs. **Keep these URLs private and avoid sensitive prompts:** both the prompt and token appear in the URL and may be recorded in browser history or seen by Gemini.
 
-`node --test tests/*.test.cjs` checks navigation authorization, replay protection, configurable account/connector/model policies, connector selection and fail-closed behavior using simulated DOM fixtures. The user confirmed regular Gemini auto-send works in signed-in Dia on v0.3.2. Headed browser tests reproduced attachment on clean Developer Mode entry with fresh app selection and synthetic clicks, but not with a restored selection, even after reselecting the same app. The new extension handoff still needs end-to-end verification.
+## Updates
+
+Run `git pull` in the extension folder, then reload the extension. Keep your existing `config.json` and do not uninstall the extension, as that may reset your token. Upgrading from v0.3.x? Create `config.json` from the example first, if you do not already have one.
+
+## Development
+
+```sh
+node --test tests/*.test.cjs
+```
+
+Tests cover navigation authorization, replay protection, model and connector selection, and failure handling using simulated browser fixtures. Gemini's UI can change; the latest Developer Mode handoff has not yet been verified end-to-end in a live browser.
+
+## License
+
+[Apache 2.0](LICENSE)
