@@ -1,0 +1,37 @@
+{
+  "accountIndex": 1,
+  "normal": {
+    "shortcut": "g",
+    "model": {
+      "name": "Neon",
+      "label": "Deeper analysis",
+      "subtitle": "4 Neon",
+      "effort": "Medium",
+      "effortSubtitle": "Balanced depth"
+    }
+  },
+  "connectors": {
+    "gc": {
+      "name": "Clodex",
+      "model": {
+        "name": "Neon",
+        "label": "Deeper analysis",
+        "subtitle": "4 Neon",
+        "effort": "High",
+        "effortSubtitle": "Extra thorough"
+      }
+    },
+    "gg": {
+      "name": "Goldengoose",
+      "model": null
+    },
+    "ga": {
+      "name": "Agentbox",
+      "model": null
+    },
+    "go": {
+      "name": "Origo",
+      "model": null
+    }
+  }
+}

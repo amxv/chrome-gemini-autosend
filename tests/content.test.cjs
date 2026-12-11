@@ -3,10 +3,11 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(require('node:path').join(__dirname,'../content.js'),'utf8');
 const SECRET = 'abcdef0123456789abcdef0123456789';
-function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false, detachedTrigger=false, exposeEffort=false, wrongEffortOnClose=false, restartAllowed=false, exitWorks=true, dirtyDev=false}={}) {
+const defaults = require('../config.example.json');
+function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false, detachedTrigger=false, exposeEffort=false, wrongEffortOnClose=false, restartAllowed=false, exitWorks=true, dirtyDev=false, accountIndex=1, approvedAccount=accountIndex, connectorNames=Object.values(defaults.connectors).map(x=>x.name), policy=connector===null?defaults.normal.model:Object.values(defaults.connectors).find(x=>x.name===connector)?.model??null}={}) {
   let time=0, clicks=0, sends=[], warnings=[], modelActions=[], menuOpen=false, sequence=[], exited=false, restarts=0;
   const dev=connector!==null;
-  const url=new URL(`https://gemini.google.com/u/1/${dev?'devmode':'app'}${dev&&!dirtyDev?'':`?q=${encodeURIComponent(query)}&autosend=${SECRET}`}`);
+  const url=new URL(`https://gemini.google.com/u/${accountIndex}/${dev?'devmode':'app'}${dev&&!dirtyDev?'':`?q=${encodeURIComponent(query)}&autosend=${SECRET}`}`);
   let dialog=dev && !selected;
   class El {
     constructor(label='', children=[]) { this.innerText=label;this.textContent=label;this.children=children;for(const c of children)c.parentElement=this; }
@@ -25,17 +26,21 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   Object.defineProperty(trigger,'innerText',{get(){return model+(exposeEffort&&model==='Neon'?' '+reasoning:'')+(triggerIcon?' expand_more':'')}});
   if(detachedTrigger) trigger.getAttribute=key=>key==='aria-label'?'Switch model':null;
   trigger.click=()=>{menuOpen=!menuOpen;modelActions.push('menu')};
-  const neon=new El('Deeper analysis 4 Neon'), high=new El('High Extra thorough'), medium=new El('Medium Balanced depth');
+  const neon=new El('Deeper analysis 4 Neon'), high=new El('High Extra thorough'), medium=new El('Medium Balanced depth'), hydrogen=new El('Quick response 4 Hydrogen'), low=new El('Low Fast');
+  hydrogen.getAttribute=key=>key==='aria-checked'?String(model==='Hydrogen'):null;
+  hydrogen.click=()=>{modelActions.push('Hydrogen');if(modelWorks){model='Hydrogen';if(closeOnChoice)menuOpen=false}};
+  low.getAttribute=key=>key==='aria-checked'?String(reasoning==='Low'):null;
+  low.click=()=>{modelActions.push('Low');if(reasoningWorks){reasoning='Low';if(closeOnChoice)menuOpen=false}};
   neon.getAttribute=key=>key==='aria-checked'?String(model==='Neon'):null;
   high.getAttribute=key=>key==='aria-checked'?String(reasoning==='High'):null;
   medium.getAttribute=key=>key==='aria-checked'?String(reasoning==='Medium'):null;
   medium.click=()=>{modelActions.push('Medium');if(reasoningWorks){reasoning=wrongEffortOnClose?'Low':'Medium';if(closeOnChoice)menuOpen=false}};
   neon.click=()=>{modelActions.push('Neon');if(modelWorks){model='Neon';reasoning='Low';if(closeOnChoice)menuOpen=false}};
   high.click=()=>{modelActions.push('High');sequence.push('High');if(reasoningWorks){reasoning=wrongEffortOnClose?'Low':'High';if(closeOnChoice)menuOpen=false}};
-  const modelMenu=new El('',[neon,high,medium]);modelMenu.querySelectorAll=()=>[neon,high,medium];
+  const modelMenu=new El('',[neon,high,medium,hydrogen,low]);modelMenu.querySelectorAll=()=>[neon,high,medium,hydrogen,low];
   const wrapper=new El('',[prompt,send,trigger]);wrapper.querySelectorAll=selector=>selector.startsWith('button,')?(hideModel||detachedTrigger?[]:[trigger]):canSend?[send]:[];
   const exit=new El();
-  exit.click=()=>{sequence.push("exit-devmode");if(exitWorks){exited=true;selected=null;dialog=false;url.pathname="/u/1/app"}};
+  exit.click=()=>{sequence.push("exit-devmode");if(exitWorks){exited=true;selected=null;dialog=false;url.pathname="/u/"+accountIndex+"/app"}};
   const document={querySelectorAll(selector){
     if(selector==='button[aria-label="Exit Developer Mode"]')return dev&&!exited?[exit]:[];
     if(selector.startsWith('button,') && detachedTrigger)return [trigger];
@@ -45,7 +50,7 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
     if(selector.startsWith('rich-textarea'))return [prompt];return [];
   }};
   const window={};
-  const context=vm.createContext({window,location:url,document,URL,HTMLTextAreaElement:TextArea,Event:class{},getComputedStyle:()=>({visibility:'visible',display:'block',cursor:'pointer'}),chrome:{runtime:{sendMessage:async(message)=>{if(message.type==="autosend-restart-devmode"){restarts++;sequence.push("restart-devmode");return {ok:true}}return {approved,query,connector,restartAllowed}}}},console:{warn:msg=>warnings.push(msg)},Date:class extends Date{static now(){return time}},setTimeout(fn,ms){time+=ms;setImmediate(fn)}});
+  const context=vm.createContext({window,location:url,document,URL,HTMLTextAreaElement:TextArea,Event:class{},getComputedStyle:()=>({visibility:'visible',display:'block',cursor:'pointer'}),chrome:{runtime:{sendMessage:async(message)=>{if(message.type==="autosend-restart-devmode"){restarts++;sequence.push("restart-devmode");return {ok:true}}return {approved,query,connector,restartAllowed,accountIndex:approvedAccount,connectorNames,model:policy}}}},console:{warn:msg=>warnings.push(msg)},Date:class extends Date{static now(){return time}},setTimeout(fn,ms){time+=ms;setImmediate(fn)}});
   return {clicks:()=>clicks,restarts:()=>restarts,sends,warnings,modelActions,sequence,getDraft:()=>draft,async execute(){vm.runInContext(source,context);await new Promise(r=>setTimeout(r,35))}};
 }
 test('selects Clodex then sends once after selection settles',async()=>{const p=page();await p.execute();assert.equal(p.clicks(),1);assert.equal(p.sends.length,1);assert.equal(p.sends[0].selected,'Clodex');assert.ok(p.sends[0].at>=800);await p.execute();assert.equal(p.sends.length,1)});
@@ -84,3 +89,9 @@ test('restored app after restart does not send or restart again',async()=>{const
 test('dirty developer document never fills or sends',async()=>{const p=page({dirtyDev:true});await p.execute();assert.equal(p.sends.length,0);assert.equal(p.clicks(),0);assert.equal(p.getDraft(),'')});
 test('manual clean developer entry without approval is untouched',async()=>{const p=page({approved:false});await p.execute();assert.equal(p.clicks(),0);assert.equal(p.sends.length,0)});
 test('normal Gemini keeps original prompt without a mention',async()=>{const p=page({connector:null});await p.execute();assert.deepEqual(p.sequence,['fill','send']);assert.equal(p.sends[0].draft,'hello')});
+
+test('custom connector name and account index work without source changes',async()=>{const p=page({connector:'Team App',offered:'Team App',connectorNames:['Team App'],accountIndex:0,policy:null});await p.execute();assert.equal(p.sends[0]?.selected,'Team App')});
+test('mismatched approved account cannot send',async()=>{const p=page({accountIndex:0,approvedAccount:1});await p.execute();assert.equal(p.sends.length,0)});
+test('normal shortcut may preserve model and effort',async()=>{const p=page({connector:null,policy:null,model:'Hydrogen',reasoning:'Low'});await p.execute();assert.equal(p.sends[0]?.model,'Hydrogen');assert.deepEqual(p.modelActions,[])});
+test('can select a different model without changing reasoning explicitly',async()=>{const p=page({connector:null,model:'Neon',reasoning:'High',policy:{name:'Hydrogen',label:'Quick response',subtitle:'4 Hydrogen',effort:null,effortSubtitle:''}});await p.execute();assert.equal(p.sends[0]?.model,'Hydrogen');assert.deepEqual(p.modelActions,['menu','Hydrogen'])});
+test('can select Low reasoning through the configured policy',async()=>{const p=page({connector:null,model:'Neon',reasoning:'High',policy:{...defaults.normal.model,effort:'Low',effortSubtitle:'Fast'}});await p.execute();assert.equal(p.sends[0]?.reasoning,'Low');assert.deepEqual(p.modelActions,['menu','Low'])});

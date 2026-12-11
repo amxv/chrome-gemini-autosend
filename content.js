@@ -1,16 +1,23 @@
 (() => {
   "use strict";
   const initial = new URL(location.href);
-  const cleanDevEntry = initial.pathname === "/u/1/devmode" && !initial.search && !initial.hash;
+  const accountMatch = initial.pathname.match(/^\/u\/(0|[1-9]\d*)\/(app|devmode)$/);
+  if (!accountMatch) return;
+  const accountIndex = Number(accountMatch[1]);
+  const appPath = "/u/" + accountIndex + "/app";
+  const devPath = "/u/" + accountIndex + "/devmode";
+  const cleanDevEntry = initial.pathname === devPath && !initial.search && !initial.hash;
   // The worker handles dirty developer shortcuts and navigates to a clean page.
   // Manual clean entries request approval but remain untouched without a grant.
-  if (!cleanDevEntry && (initial.pathname !== "/u/1/app" ||
+  if (!cleanDevEntry && (initial.pathname !== appPath ||
       !/^[0-9a-f]{32}$/.test(initial.searchParams.get("autosend") || ""))) return;
   if (window.__geminiAutosendStarted) return;
   window.__geminiAutosendStarted = true;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const CONTROL = 'button, [role="button"], [role="option"], [role="menuitem"], [role="combobox"], [tabindex="0"]';
-  const APPS = new Set(["Clodex", "Goldengoose", "Agentbox", "Origo"]);
+  let apps = new Set();
+  let modelPolicy = null;
+  const escapeRegex = value => value.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
   const normalize = text => (text || "").replace(/\s+/g, " ").trim();
   const text = el => normalize(el?.innerText || el?.textContent);
   const rendered = el => !!el && el.getClientRects().length > 0 &&
@@ -21,11 +28,11 @@
     visible(el) && (text(el) === label || normalize(el.getAttribute("aria-label")) === label));
   function appName(el) {
     const label = normalize(el.getAttribute("aria-label"));
-    if (APPS.has(label)) return label;
-    const named = label.match(/^Change app: (Clodex|Goldengoose|Agentbox|Origo)(?:, active)?$/i);
-    if (named) return [...APPS].find(name => name.toLowerCase() === named[1].toLowerCase());
-    if (APPS.has(text(el))) return text(el);
-    const names = [...new Set([...el.querySelectorAll("span,div,p")].filter(visible).map(text).filter(name => APPS.has(name)))];
+    if (apps.has(label)) return label;
+    const named = label.match(/^Change app: (.+?)(?:, active)?$/i);
+    if (named) return [...apps].find(name => name.toLowerCase() === named[1].toLowerCase()) || named[1];
+    if (apps.has(text(el))) return text(el);
+    const names = [...new Set([...el.querySelectorAll("span,div,p")].filter(visible).map(text).filter(name => apps.has(name)))];
     return names.length === 1 ? names[0] : null;
   }
   const unique = items => items.length === 1 ? items[0] : null;
@@ -102,7 +109,7 @@
     }
     return null;
   }
-  // Normal Gemini and Clodex require explicit model + reasoning selection.
+  // Configured shortcuts can require explicit model + reasoning selection.
   // Prefer the collapsed picker’s explicit effort label when Gemini exposes it.
   const MODEL_LABELS = new Set(["Auto", "Hydrogen", "Neon"]);
   const MODEL_ROWS = '[role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], button, [role="button"], [mat-menu-item], [tabindex="0"]';
@@ -110,26 +117,27 @@
     if (!trigger) return "";
     const label = text(trigger).replace(/\s*(?:expand_more|expand_less|keyboard_arrow_down|keyboard_arrow_up|arrow_drop_down|arrow_drop_up|chevron_down|chevron_up)\s*$/i, "").trim();
     if (MODEL_LABELS.has(label)) return label;
-    const combined = label.match(/^(?:4\s+)?(Neon|Hydrogen)(?:\s*[:·–-]\s*|\s+)(?:Low|Medium|High)(?:\s+reasoning)?$/i);
-    if (combined) return combined[1][0].toUpperCase() + combined[1].slice(1).toLowerCase();
+    const namesPattern = [...MODEL_LABELS].map(escapeRegex).join("|");
+    const combined = label.match(new RegExp("^(?:\\d+\\s+)?(" + namesPattern + ")(?:\\s*[:·–-]\\s*|\\s+)(?:Low|Medium|High)(?:\\s+reasoning)?$", "i"));
+    if (combined) return [...MODEL_LABELS].find(name => name.toLowerCase() === combined[1].toLowerCase());
     const names = [...new Set([...trigger.querySelectorAll('span,div,p,strong')].filter(visible).map(text).filter(name => MODEL_LABELS.has(name)))];
     return names.length === 1 ? names[0] : "";
   }
-  function triggerIsNeon(trigger) { return triggerLabel(trigger) === "Neon"; }
+  function triggerIsTarget(trigger) { return triggerLabel(trigger) === modelPolicy.name; }
   function triggerEffort(trigger) {
     if (!trigger) return null;
     for (const value of [text(trigger), trigger.getAttribute("aria-label"), trigger.getAttribute("title"),
       trigger.getAttribute("data-tooltip"), trigger.getAttribute("mattooltip"), trigger.getAttribute("data-effort"),
       trigger.getAttribute("data-reasoning")]) {
-      const match = normalize(value).match(/\b(?:Neon\s*(?:[:·–-]\s*)?|reasoning\s*[:=]?\s*)(Low|Medium|High)\b/i) ||
+      const match = normalize(value).match(new RegExp("(?:^|\\b)(?:" + escapeRegex(modelPolicy.name) + "\\s*(?:[:·–-]\\s*)?|reasoning\\s*[:=]?\\s*)(Low|Medium|High)\\b", "i")) ||
         normalize(value).match(/^(Low|Medium|High)$/i);
       if (match) return match[1][0].toUpperCase() + match[1].slice(1).toLowerCase();
     }
     return null;
   }
-  function matchingNeon(trigger, effort) {
+  function matchingModel(trigger) {
     const actual = triggerEffort(trigger);
-    return triggerIsNeon(trigger) && (!actual || actual === effort);
+    return triggerIsTarget(trigger) && (!modelPolicy.effort || !actual || actual === modelPolicy.effort);
   }
   function modelTrigger(prompt) {
     // Gemini's model button has a "Switch model" tooltip and can live
@@ -171,7 +179,7 @@
   }
   function modelMenu() {
     const candidates = [...document.querySelectorAll('[role="menu"], [role="listbox"], .cdk-overlay-pane, mat-menu-panel, .mat-mdc-menu-panel, .mat-menu-panel, [popover]')]
-      .filter(el => visible(el) && modelRow(el, "Deeper analysis", "4 Neon"));
+      .filter(el => visible(el) && modelRow(el, modelPolicy.label, modelPolicy.subtitle));
     return unique(candidates.filter(el => !candidates.some(other => other !== el && el.contains(other))));
   }
   function checked(row) {
@@ -188,7 +196,8 @@
         el.getAttribute("aria-label"), el.getAttribute("class")].some(value =>
         /^(?:check|checkmark|check_circle|done|selected|check-icon|selected-icon|✓|✔)$/i.test(normalize(value))));
   }
-  async function selectNeon(prompt, deadline, connector, effort, report) {
+  async function selectModel(prompt, deadline, connector, report) {
+    const { effort } = modelPolicy;
     // Selecting the final effort normally closes Gemini's menu automatically.
     // Treat that close as acknowledgement of the exact row click; do not
     // reopen just to verify it. If the collapsed control exposes effort,
@@ -203,14 +212,14 @@
       if (Date.now() - lastAction < 350) { await sleep(150); continue; }
       if (!menu) {
         if (effortClicked || verified) {
-          if (trigger.getAttribute("aria-expanded") !== "true" && matchingNeon(trigger, effort)) {
+          if (trigger.getAttribute("aria-expanded") !== "true" && matchingModel(trigger)) {
             report("model-verified");
             return true;
           }
           // Wait for the collapsed composer to settle, never toggle it again.
           await sleep(150); continue;
         }
-        if (triggerIsNeon(trigger) && triggerEffort(trigger) === effort &&
+        if (triggerIsTarget(trigger) && (!effort || triggerEffort(trigger) === effort) &&
             trigger.getAttribute("aria-expanded") !== "true") {
           report("model-verified");
           return true;
@@ -223,12 +232,12 @@
         trigger.click();
         lastAction = Date.now();
       } else {
-        const neon = modelRow(menu, "Deeper analysis", "4 Neon");
-        const reasoning = modelRow(menu, effort, effort === "High" ? "Extra thorough" : "Balanced depth");
-        if (!checked(neon)) {
-          report(neon ? "selecting-neon" : "neon-row-not-found");
-          if (neon) { neon.click(); lastAction = Date.now(); }
-        } else if (!checked(reasoning)) {
+        const target = modelRow(menu, modelPolicy.label, modelPolicy.subtitle);
+        const reasoning = effort ? modelRow(menu, effort, modelPolicy.effortSubtitle) : null;
+        if (!checked(target)) {
+          report(target ? "selecting-model" : "model-row-not-found");
+          if (target) { target.click(); lastAction = Date.now(); }
+        } else if (effort && !checked(reasoning)) {
           report(reasoning ? "selecting-reasoning" : "reasoning-row-not-found");
           if (reasoning && !effortClicked) { effortClicked = true; reasoning.click(); lastAction = Date.now(); }
         } else {
@@ -251,7 +260,7 @@
     report("resetting-developer-mode");
     exit.click();
     while (Date.now() < deadline) {
-      if (/^\/u\/1\/app\/?$/.test(location.pathname) && !picker() && !selectedApp() && !exitDevButton()) {
+      if ((location.pathname === appPath || location.pathname === appPath + "/") && !picker() && !selectedApp() && !exitDevButton()) {
         report("reopening-developer-mode");
         const reply = await chrome.runtime.sendMessage({type: "autosend-restart-devmode"});
         return reply?.ok === true;
@@ -261,8 +270,8 @@
     return false;
   }
   function contextReady(connector) {
-    return connector ? selectedApp() === connector :
-      !picker() && !selectedApp() && /^\/u\/1\/app\/?$/.test(location.pathname);
+    return connector ? (location.pathname === devPath || location.pathname === devPath + "/") && selectedApp() === connector :
+      !picker() && !selectedApp() && (location.pathname === appPath || location.pathname === appPath + "/");
   }
   // Failure is intentionally visible instead of silently swallowing a search.
   // Record only fixed stage codes; never include the prompt, URL, or token.
@@ -284,7 +293,6 @@
     document.body.append(notice);
   }
   async function run({ query, connector, restartAllowed }) {
-    const effort = connector === "Clodex" ? "High" : connector === null ? "Medium" : null;
     const deadline = Date.now() + 25000;
     let selectedAt = null, clickedPicker = false, inserted = false, modelReady = false, restoredAt = null;
     while (Date.now() < deadline) {
@@ -328,8 +336,8 @@
       if (!prompt) { report("composer-not-found"); await sleep(150); continue; }
       const current = promptText(prompt);
       if (current && current !== query) { report("different-draft"); break; }
-      if (connector && effort && !modelReady) {
-        if (!await selectNeon(prompt, deadline, connector, effort, report)) break;
+      if (connector && modelPolicy && !modelReady) {
+        if (!await selectModel(prompt, deadline, connector, report)) break;
         modelReady = true;
         continue;
       }
@@ -339,14 +347,14 @@
         if (!inserted) { inserted = true; insert(prompt, query); }
         await sleep(150); continue;
       }
-      if (effort && !modelReady) {
-        if (!await selectNeon(prompt, deadline, connector, effort, report)) break;
+      if (modelPolicy && !modelReady) {
+        if (!await selectModel(prompt, deadline, connector, report)) break;
         modelReady = true;
         continue;
       }
       const send = sendButton(prompt);
       if (send && promptText(prompt) === query && contextReady(connector) &&
-          (!effort || (modelReady && !modelMenu() && matchingNeon(modelTrigger(prompt), effort)))) {
+          (!modelPolicy || (modelReady && !modelMenu() && matchingModel(modelTrigger(prompt))))) {
         send.click();
         report("send-clicked");
         return;
@@ -361,9 +369,16 @@
       if (!cleanDevEntry) { report("navigation-not-approved"); failed(); }
       return;
     }
-    if (reply.connector !== null && !APPS.has(reply.connector)) return;
-    if (cleanDevEntry ? !APPS.has(reply.connector) :
+    if (reply.accountIndex !== accountIndex || !Array.isArray(reply.connectorNames)) return;
+    apps = new Set(reply.connectorNames);
+    if (reply.connector !== null && !apps.has(reply.connector)) return;
+    if (cleanDevEntry ? !apps.has(reply.connector) :
         reply.connector !== null || initial.searchParams.get("q")?.trim() !== reply.query) return;
+    modelPolicy = reply.model;
+    if (modelPolicy !== null) {
+      if (!modelPolicy || typeof modelPolicy.name !== "string") return;
+      MODEL_LABELS.add(modelPolicy.name);
+    }
     return run(reply);
   }).catch(() => { report("extension-or-ui-error"); failed(); });
 })();

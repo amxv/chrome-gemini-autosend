@@ -8,7 +8,8 @@ const vm = require("node:vm");
 const SECRET = "abcdef0123456789abcdef0123456789";
 const source = readFileSync(join(__dirname, "..", "background.js"), "utf8");
 
-function makeWorker({ secret = SECRET } = {}) {
+const defaults = require("../config.example.json");
+function makeWorker({ secret = SECRET, config = defaults, missingConfig = false } = {}) {
   const local = new Map(secret ? [["autosendSecret", secret]] : []);
   const session = new Map();
   const listeners = {};
@@ -57,6 +58,10 @@ function makeWorker({ secret = SECRET } = {}) {
   vm.runInNewContext(source, {
     chrome,
     crypto: webcrypto,
+    fetch: async (url) => {
+      assert.equal(url, chrome.runtime.getURL("config.json"));
+      return { ok: !missingConfig, json: async () => config };
+    },
     URL,
     Uint8Array,
     console: { error() {} },
@@ -343,4 +348,67 @@ test("setup generates five independent site search URLs", async () => {
   assert.equal(urls.length, 5);
   assert.equal(urls.map(x => x.shortcut).join(","), "g,gc,gg,ga,go");
   assert.ok(urls.every(x => x.url.includes(`q=%s&autosend=${SECRET}`)));
+});
+
+test("custom account, connector and model are authorized through the clean handoff and restart", async () => {
+  const model = { name: "Hydrogen", label: "Quick response", subtitle: "4 Hydrogen", effort: null, effortSubtitle: "" };
+  const config = { accountIndex: 0, normal: { shortcut: "gem", model: null }, connectors: { work: { name: "My Work App", model } } };
+  const worker = makeWorker({ config });
+  const setup = await worker.getSetupUrl();
+  assert.equal(setup.accountIndex, 0);
+  assert.equal(setup.urls.map(x => x.shortcut).join(","), "gem,work");
+  assert.ok(setup.urls[0].url.includes("/u/0/app?q=%s&autosend="));
+  assert.ok(setup.urls[1].url.includes("/u/0/devmode?connector=work&q=%s&autosend="));
+  await worker.nav();
+  assert.equal((await worker.message()).approved, false);
+  const clean = "https://gemini.google.com/u/0/devmode";
+  await worker.nav({url: clean + "?connector=work&q=hello&autosend=" + SECRET});
+  assert.equal(worker.updates[0].url, clean);
+  await worker.nav({url: clean, documentId:"clean",transitionType:"link"});
+  const reply = await worker.message({documentId:"clean",senderUrl:clean});
+  assert.equal(reply.accountIndex, 0);
+  assert.equal(reply.connector, "My Work App");
+  assert.equal(JSON.stringify(reply.model), JSON.stringify(model));
+  worker.setTabUrl(1, "https://gemini.google.com/u/0/app");
+  assert.equal((await worker.message({type:"autosend-restart-devmode",documentId:"clean",senderUrl:"https://gemini.google.com/u/0/app"})).ok,true);
+  await worker.nav({url:clean,documentId:"new",transitionType:"link"});
+  const restarted = await worker.message({documentId:"new",senderUrl:clean});
+  assert.equal(restarted.restartAllowed,false);
+  assert.equal(JSON.stringify(restarted.model), JSON.stringify(model));
+});
+
+test("missing or invalid config fails closed and shows an actionable setup error", async () => {
+  for (const settings of [{missingConfig:true},{config:{...defaults,accountIndex:-1}},{config:{...defaults,normal:{shortcut:"gc",model:null}}},{config:{...defaults,connectors:{bad:{name:"Bad",model:{name:"Neon"}}}}}]) {
+    const worker = makeWorker(settings);
+    await worker.nav();
+    assert.equal((await worker.message()).approved,false);
+    assert.match((await worker.getSetupUrl()).error,/config.json/);
+    assert.equal(worker.updates.length,0);
+  }
+});
+
+test("normal shortcut model policy can preserve the existing selection", async () => {
+  const worker=makeWorker({config:{...defaults,normal:{shortcut:"g",model:null}}});
+  await worker.nav();
+  const reply=await worker.message();
+  assert.equal(reply.approved,true);
+  assert.equal(reply.model,null);
+});
+
+test("the original five shortcut URL templates remain byte-for-byte compatible", async () => {
+  const worker=makeWorker();
+  const {urls}=await worker.getSetupUrl();
+  const expected=["https://gemini.google.com/u/1/app?q=%s&autosend="+SECRET,
+    ...["gc","gg","ga","go"].map(key=>"https://gemini.google.com/u/1/devmode?connector="+key+"&q=%s&autosend="+SECRET)];
+  assert.equal(JSON.stringify(urls.map(x=>x.url)),JSON.stringify(expected));
+});
+test("aliases can target the same connector with different policies", async () => {
+  const worker=makeWorker({config:{...defaults,connectors:{gc:defaults.connectors.gc,fast:{name:"Clodex",model:null}}}});
+  const {urls}=await worker.getSetupUrl();
+  assert.equal(urls.length,3);
+  await worker.nav({url:DIRTY_DEV.replace("connector=gc","connector=fast")});
+  await worker.nav({url:CLEAN_DEV,documentId:"clean",transitionType:"link"});
+  const reply=await worker.message({documentId:"clean",senderUrl:CLEAN_DEV});
+  assert.equal(reply.connector,"Clodex");
+  assert.equal(reply.model,null);
 });

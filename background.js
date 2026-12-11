@@ -5,16 +5,55 @@
 // "generated". All three mean a browser/omnibox-initiated navigation, not a
 // website link or window.open.
 const OMNIBOX_TRANSITIONS = new Set(["typed", "keyword", "generated"]);
-const APPS = { gc: "Clodex", gg: "Goldengoose", ga: "Agentbox", go: "Origo" };
-const APP_ROUTE = "/u/1/app";
-const DEV_ROUTE = "/u/1/devmode";
+const GEMINI_ORIGIN = "https://gemini.google.com";
 const APPROVAL_TTL_MS = 30000;
 const HANDOFF_TTL_MS = 10000;
-const CLEAN_DEV_URL = "https://gemini.google.com" + DEV_ROUTE;
 const APPROVAL_WAIT_ATTEMPTS = 20;
 const APPROVAL_WAIT_MS = 100;
 const pendingApprovals = new Set();
-const diagnosticStages = new Set(["navigation-not-approved", "waiting-for-connector", "resetting-developer-mode", "reopening-developer-mode", "fresh-connector-selection-required", "waiting-for-normal-chat", "composer-not-found", "different-draft", "waiting-for-draft", "filling-composer", "model-trigger-not-found", "opening-model-menu", "model-menu-not-found", "selecting-neon", "neon-row-not-found", "selecting-reasoning", "reasoning-row-not-found", "model-verified", "waiting-for-send", "send-clicked", "extension-or-ui-error"]);
+const diagnosticStages = new Set(["navigation-not-approved", "waiting-for-connector", "resetting-developer-mode", "reopening-developer-mode", "fresh-connector-selection-required", "waiting-for-normal-chat", "composer-not-found", "different-draft", "waiting-for-draft", "filling-composer", "model-trigger-not-found", "opening-model-menu", "model-menu-not-found", "selecting-model", "model-row-not-found", "selecting-reasoning", "reasoning-row-not-found", "model-verified", "waiting-for-send", "send-clicked", "extension-or-ui-error"]);
+
+let configPromise;
+function loadConfig() {
+  if (!configPromise) configPromise = (async () => {
+    const response = await fetch(chrome.runtime.getURL("config.json"), { cache: "no-store" });
+    if (!response.ok) throw new Error("Missing config.json; copy config.example.json first");
+    return validateConfig(await response.json());
+  })();
+  return configPromise;
+}
+function validateConfig(raw) {
+  const nonempty = value => typeof value === "string" && value.length > 0 && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
+  const shortcut = value => typeof value === "string" && /^[a-zA-Z0-9_-]{1,32}$/.test(value);
+  const model = value => {
+    if (value === null) return null;
+    if (!value || !nonempty(value.name) || !nonempty(value.label) ||
+        typeof value.subtitle !== "string" || (value.subtitle && !nonempty(value.subtitle)) ||
+        !["Low", "Medium", "High", null].includes(value.effort) ||
+        typeof value.effortSubtitle !== "string" ||
+        (value.effortSubtitle && !nonempty(value.effortSubtitle)) ||
+        (value.effort === null && value.effortSubtitle)) throw new Error("Invalid model policy");
+    return { name: value.name, label: value.label, subtitle: value.subtitle,
+      effort: value.effort, effortSubtitle: value.effortSubtitle };
+  };
+  if (!raw || !Number.isSafeInteger(raw.accountIndex) || raw.accountIndex < 0 ||
+      !raw.normal || !shortcut(raw.normal.shortcut) ||
+      !raw.connectors || typeof raw.connectors !== "object" || Array.isArray(raw.connectors))
+    throw new Error("Invalid account, normal shortcut or connectors");
+  const connectors = Object.create(null), keywords = new Set([raw.normal.shortcut.toLowerCase()]), names = new Map();
+  for (const [key, entry] of Object.entries(raw.connectors)) {
+    if (!shortcut(key) || keywords.has(key.toLowerCase()) || !entry || !nonempty(entry.name) ||
+        (names.has(entry.name.toLowerCase()) && names.get(entry.name.toLowerCase()) !== entry.name))
+      throw new Error("Invalid or ambiguous connector shortcut/name");
+    keywords.add(key.toLowerCase());
+    names.set(entry.name.toLowerCase(), entry.name);
+    connectors[key] = { name: entry.name, model: model(entry.model) };
+  }
+  return { accountIndex: raw.accountIndex, normal: { shortcut: raw.normal.shortcut, model: model(raw.normal.model) }, connectors };
+}
+const appRoute = accountIndex => "/u/" + accountIndex + "/app";
+const devRoute = accountIndex => "/u/" + accountIndex + "/devmode";
+const cleanDevUrl = accountIndex => GEMINI_ORIGIN + devRoute(accountIndex);
 
 let secretPromise;
 let setupOpened = false;
@@ -70,7 +109,7 @@ async function navigateClean(tabId, documentId, grant) {
     ...grant, at: Date.now(), fromDocumentId: documentId
   } });
   try {
-    await chrome.tabs.update(tabId, { url: CLEAN_DEV_URL });
+    await chrome.tabs.update(tabId, { url: cleanDevUrl(grant.accountIndex) });
   } catch (error) {
     await chrome.storage.session.remove(key);
     throw error;
@@ -85,9 +124,10 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
   const { [key]: pending } = await chrome.storage.session.get(key);
   if (pending) {
     await chrome.storage.session.remove(key);
-    if (details.url === CLEAN_DEV_URL && details.documentId !== pending.fromDocumentId &&
+    if (details.url === cleanDevUrl(pending.accountIndex) && details.documentId !== pending.fromDocumentId &&
         !hasRedirect(details) && fresh(pending, HANDOFF_TTL_MS)) {
       const grant = { at: Date.now(), query: pending.query, connector: pending.connector,
+        accountIndex: pending.accountIndex, model: pending.model, connectorNames: pending.connectorNames,
         restartAllowed: !pending.restarted };
       const entries = { [approvalKey(details.tabId, details.documentId)]: grant };
       if (grant.restartAllowed) entries[restartKey(details.tabId, details.documentId)] = grant;
@@ -101,18 +141,22 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
   if (hasRedirect(details)) return;
 
   const url = new URL(details.url);
-  if (url.origin !== "https://gemini.google.com" || ![APP_ROUTE, DEV_ROUTE].includes(url.pathname)) return;
-  const apps = url.searchParams.getAll("connector");
-  const connector = apps[0];
-  if (url.pathname === DEV_ROUTE ? (apps.length !== 1 || !Object.hasOwn(APPS, connector)) : apps.length !== 0) return;
+  if (url.origin !== GEMINI_ORIGIN) return;
   const secrets = url.searchParams.getAll("autosend");
   const queries = url.searchParams.getAll("q");
   if (secrets.length !== 1 || queries.length !== 1 || !queries[0].trim()) return;
 
   try {
-    const { secret } = await getSecret();
+    const [config, { secret }] = await Promise.all([loadConfig(), getSecret()]);
     if (secrets[0] !== secret) return;
-    const grant = { at: Date.now(), query: queries[0].trim(), connector: connector ? APPS[connector] : null };
+    const { accountIndex, connectors } = config;
+    const isDev = url.pathname === devRoute(accountIndex);
+    if (!isDev && url.pathname !== appRoute(accountIndex)) return;
+    const apps = url.searchParams.getAll("connector");
+    if (isDev ? (apps.length !== 1 || !Object.hasOwn(connectors, apps[0])) : apps.length !== 0) return;
+    const entry = isDev ? connectors[apps[0]] : config.normal;
+    const grant = { at: Date.now(), query: queries[0].trim(), connector: isDev ? entry.name : null,
+      accountIndex, model: entry.model, connectorNames: Object.values(connectors).map(item => item.name) };
     if (grant.connector) {
       // Do not initialize Gemini or send a prompt on the shortcut URL.
       await navigateClean(details.tabId, details.documentId, { ...grant, restarted: false });
@@ -142,7 +186,8 @@ async function consumeApproval(tabId, documentId) {
         await chrome.storage.session.remove(key);
         const age = Date.now() - approval?.at;
         if (typeof approval?.query === "string" && approval.query &&
-            age >= 0 && age <= APPROVAL_TTL_MS) return { query: approval.query, connector: approval.connector, restartAllowed: approval.restartAllowed === true };
+            age >= 0 && age <= APPROVAL_TTL_MS) return { query: approval.query, connector: approval.connector, accountIndex: approval.accountIndex,
+              model: approval.model, connectorNames: approval.connectorNames, restartAllowed: approval.restartAllowed === true };
         return null;
       }
       await delay(APPROVAL_WAIT_MS);
@@ -157,12 +202,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === "autosend-get-setup" &&
       sender.id === chrome.runtime.id &&
       sender.url === chrome.runtime.getURL("options.html")) {
-    getSecret()
-      .then(({ secret }) => respond({ urls: [
-        { name: "Gemini", shortcut: "g", url: `https://gemini.google.com${APP_ROUTE}?q=%s&autosend=${secret}` },
-        ...Object.entries(APPS).map(([shortcut, name]) => ({ name: `Gemini + ${name}`, shortcut, url: `https://gemini.google.com${DEV_ROUTE}?connector=${shortcut}&q=%s&autosend=${secret}` }))
+    Promise.all([loadConfig(), getSecret()])
+      .then(([config, { secret }]) => respond({ accountIndex: config.accountIndex, urls: [
+        { name: "Gemini", shortcut: config.normal.shortcut, url: GEMINI_ORIGIN + appRoute(config.accountIndex) + "?q=%s&autosend=" + secret },
+        ...Object.entries(config.connectors).map(([shortcut, entry]) => ({
+          name: "Gemini + " + entry.name, shortcut,
+          url: cleanDevUrl(config.accountIndex) + "?connector=" + shortcut + "&q=%s&autosend=" + secret
+        }))
       ] }))
-      .catch(() => respond({ error: "Could not load the setup URL. Reload this page." }));
+      .catch(() => respond({ error: "Could not load config.json or setup token. Check the config file and reload the extension." }));
     return true;
   }
 
@@ -179,8 +227,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (!fresh(grant, APPROVAL_TTL_MS) || !grant.restartAllowed || !grant.connector) return { ok: false };
         // The tab must have actually exited Developer Mode before reopening.
         const tab = await chrome.tabs.get(sender.tab.id);
-        if (tab.url !== "https://gemini.google.com" + APP_ROUTE) return { ok: false };
-        await navigateClean(sender.tab.id, sender.documentId, { query: grant.query, connector: grant.connector, restarted: true });
+        if (tab.url !== GEMINI_ORIGIN + appRoute(grant.accountIndex)) return { ok: false };
+        await navigateClean(sender.tab.id, sender.documentId, { ...grant, restarted: true });
         return { ok: true };
       } finally { pendingApprovals.delete(key); }
     })().then(respond).catch(() => respond({ ok: false }));
