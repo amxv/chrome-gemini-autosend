@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(require('node:path').join(__dirname,'../content.js'),'utf8');
 const SECRET = 'abcdef0123456789abcdef0123456789';
-const defaults = require('../config.example.json');
+const example = require('../config.example.json');
+const defaults = {...example, connectors: {...example.connectors, docs:{name:'Docs App',model:null}, notes:{name:'Notes App',model:null}, search:{name:'Search App',model:null}}};
 function page({connector='Clodex', offered='Clodex', selected=null, approved=true, draft='', query='hello', canSend=true, switchWorks=true, losesSelection=false, model='Hydrogen', reasoning='Low', modelWorks=true, reasoningWorks=true, closeOnChoice=true, hideModel=false, triggerIcon=false, detachedTrigger=false, exposeEffort=false, wrongEffortOnClose=false, restartAllowed=false, exitWorks=true, dirtyDev=false, accountIndex=1, approvedAccount=accountIndex, connectorNames=Object.values(defaults.connectors).map(x=>x.name), policy=connector===null?defaults.normal.model:Object.values(defaults.connectors).find(x=>x.name===connector)?.model??null}={}) {
   let time=0, clicks=0, sends=[], warnings=[], modelActions=[], menuOpen=false, sequence=[], exited=false, restarts=0;
   const dev=connector!==null;
@@ -54,9 +55,9 @@ function page({connector='Clodex', offered='Clodex', selected=null, approved=tru
   return {clicks:()=>clicks,restarts:()=>restarts,sends,warnings,modelActions,sequence,getDraft:()=>draft,async execute(){vm.runInContext(source,context);await new Promise(r=>setTimeout(r,35))}};
 }
 test('selects Clodex then sends once after selection settles',async()=>{const p=page();await p.execute();assert.equal(p.clicks(),1);assert.equal(p.sends.length,1);assert.equal(p.sends[0].selected,'Clodex');assert.ok(p.sends[0].at>=800);await p.execute();assert.equal(p.sends.length,1)});
-test('works with each requested connector',async()=>{for(const connector of ['Goldengoose','Agentbox','Origo']){const p=page({connector,offered:connector});await p.execute();assert.equal(p.sends[0]?.selected,connector)}});
+test('works with each requested connector',async()=>{for(const connector of ['Docs App','Notes App','Search App']){const p=page({connector,offered:connector});await p.execute();assert.equal(p.sends[0]?.selected,connector)}});
 test('normal Gemini sends without developer mode',async()=>{const p=page({connector:null});await p.execute();assert.equal(p.sends.length,1);assert.equal(p.clicks(),0)});
-test('fails closed when the requested connector is unavailable or not selected',async()=>{for(const settings of [{offered:'Origo'},{switchWorks:false},{selected:'Origo'},{losesSelection:true}]){const p=page(settings);await p.execute();assert.equal(p.sends.length,0)}});
+test('fails closed when the requested connector is unavailable or not selected',async()=>{for(const settings of [{offered:'Search App'},{switchWorks:false},{selected:'Search App'},{losesSelection:true}]){const p=page(settings);await p.execute();assert.equal(p.sends.length,0)}});
 test('never overwrites or sends unrelated drafts',async()=>{const p=page({draft:'unrelated'});await p.execute();assert.equal(p.sends.length,0)});
 test('never sends without approval or an enabled send button',async()=>{for(const settings of [{approved:false},{canSend:false}]){const p=page(settings);await p.execute();assert.equal(p.sends.length,0)}});
 
@@ -64,7 +65,7 @@ test('Clodex switches Hydrogen to Neon and Low to High before sending',async()=>
 test('Clodex verifies existing Neon High without changing choices',async()=>{const p=page({model:'Neon',reasoning:'High'});await p.execute();assert.equal(p.sends.length,1);assert.deepEqual(p.modelActions,['menu','menu'])});
 test('Clodex handles menu staying open after selection',async()=>{const p=page({closeOnChoice:false});await p.execute();assert.equal(p.sends[0]?.reasoning,'High')});
 test('Clodex fails closed when model or reasoning cannot be verified',async()=>{for(const config of [{modelWorks:false},{reasoningWorks:false},{hideModel:true}]){const p=page(config);await p.execute();assert.equal(p.sends.length,0)}});
-test('other connectors never touch model picker',async()=>{for(const connector of ['Goldengoose','Agentbox','Origo']){const p=page({connector,offered:connector});await p.execute();assert.equal(p.sends.length,1);assert.equal(p.sends[0].model,'Hydrogen');assert.equal(p.sends[0].reasoning,'Low');assert.deepEqual(p.modelActions,[])}});
+test('other connectors never touch model picker',async()=>{for(const connector of ['Docs App','Notes App','Search App']){const p=page({connector,offered:connector});await p.execute();assert.equal(p.sends.length,1);assert.equal(p.sends[0].model,'Hydrogen');assert.equal(p.sends[0].reasoning,'Low');assert.deepEqual(p.modelActions,[])}});
 
 test('normal Gemini forces Neon Medium without selecting an app',async()=>{const p=page({connector:null,model:'Hydrogen',reasoning:'High'});await p.execute();assert.equal(p.sends.length,1);assert.equal(p.sends[0].model,'Neon');assert.equal(p.sends[0].reasoning,'Medium');assert.equal(p.clicks(),0);assert.deepEqual(p.modelActions.filter(a=>a!=='menu'),['Neon','Medium'])});
 test('normal Gemini verifies existing Neon Medium',async()=>{const p=page({connector:null,model:'Neon',reasoning:'Medium'});await p.execute();assert.equal(p.sends.length,1);assert.deepEqual(p.modelActions,['menu','menu'])});

@@ -8,7 +8,8 @@ const vm = require("node:vm");
 const SECRET = "abcdef0123456789abcdef0123456789";
 const source = readFileSync(join(__dirname, "..", "background.js"), "utf8");
 
-const defaults = require("../config.example.json");
+const example = require("../config.example.json");
+const defaults = { ...example, connectors: { ...example.connectors, docs: {name:"Docs App",model:null}, notes: {name:"Notes App",model:null}, search: {name:"Search App",model:null} } };
 function makeWorker({ secret = SECRET, config = defaults, missingConfig = false } = {}) {
   const local = new Map(secret ? [["autosendSecret", secret]] : []);
   const session = new Map();
@@ -335,7 +336,7 @@ test("restart is refused before actual exit or without an approved document", as
 });
 
 test("rejects unknown, missing, duplicate, or misplaced connector parameters", async () => {
-  for (const [route, extra] of [["devmode", ""], ["devmode", "&connector=unknown"], ["devmode", "&connector=gc&connector=go"], ["app", "&connector=gc"]]) {
+  for (const [route, extra] of [["devmode", ""], ["devmode", "&connector=unknown"], ["devmode", "&connector=gc&connector=search"], ["app", "&connector=gc"]]) {
     const worker = makeWorker();
     await worker.nav({ url: `https://gemini.google.com/u/1/${route}?q=hello&autosend=${SECRET}${extra}` });
     assert.equal((await worker.message()).approved, false);
@@ -346,7 +347,7 @@ test("setup generates five independent site search URLs", async () => {
   const worker = makeWorker();
   const { urls } = await worker.getSetupUrl();
   assert.equal(urls.length, 5);
-  assert.equal(urls.map(x => x.shortcut).join(","), "g,gc,gg,ga,go");
+  assert.equal(urls.map(x => x.shortcut).join(","), "g,gc,docs,notes,search");
   assert.ok(urls.every(x => x.url.includes(`q=%s&autosend=${SECRET}`)));
 });
 
@@ -395,11 +396,11 @@ test("normal shortcut model policy can preserve the existing selection", async (
   assert.equal(reply.model,null);
 });
 
-test("the original five shortcut URL templates remain byte-for-byte compatible", async () => {
+test("configured shortcut URL templates remain byte-for-byte compatible", async () => {
   const worker=makeWorker();
   const {urls}=await worker.getSetupUrl();
   const expected=["https://gemini.google.com/u/1/app?q=%s&autosend="+SECRET,
-    ...["gc","gg","ga","go"].map(key=>"https://gemini.google.com/u/1/devmode?connector="+key+"&q=%s&autosend="+SECRET)];
+    ...["gc","docs","notes","search"].map(key=>"https://gemini.google.com/u/1/devmode?connector="+key+"&q=%s&autosend="+SECRET)];
   assert.equal(JSON.stringify(urls.map(x=>x.url)),JSON.stringify(expected));
 });
 test("aliases can target the same connector with different policies", async () => {

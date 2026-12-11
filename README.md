@@ -9,15 +9,12 @@ A dependency-free Chromium MV3 extension based on the existing ChatGPT Auto-Send
 3. Select this directory. The extension's setup page opens automatically. It can also be reopened from Details > Extension options.
 4. Open the browser's site search settings (`chrome://settings/searchEngines`, or the Dia equivalent), and add each desired shortcut using the private URL from setup.
 
-The included example preserves the original configuration:
+The included example defines two shortcuts:
 
 | Shortcut | Mode |
 | --- | --- |
 | g | Gemini, 4 Neon / Medium |
 | gc | Clodex, 4 Neon / High |
-| gg | Goldengoose (preserve model) |
-| ga | Agentbox (preserve model) |
-| go | Origo (preserve model) |
 
 Type a shortcut, Space/Tab, your prompt, Enter. Connector shortcuts transfer the approved query through extension session storage to a clean Developer Mode URL, without shortcut parameters. If Gemini restores a previously selected connector, the extension exits and reopens Developer Mode once, then requires a fresh selection in the app picker. It sets any requested model before filling the original prompt; no app mentions are inserted. Normal chat keeps immediate autofill. The sidebar remains open.
 
@@ -52,7 +49,7 @@ All settings live in `config.json`, a local, Git-ignored text file in the unpack
 - `connectors`: maps site-search keywords to exact Gemini Developer Mode app names and model policies. Use an empty object for no connectors. Keywords must be unique (case-insensitive) and use 1–32 ASCII letters, digits, underscores or hyphens. Multiple keywords may target the same exact app name with different model policies.
 - `model`: `null` preserves the current model and reasoning, or specify a policy. `name` is the model name displayed in the collapsed selector; `label` and `subtitle` are the visible model menu row texts. `effort` is Low, Medium, High, or `null` (choose only the model); `effortSubtitle` is the visible reasoning row subtitle, or an empty string if absent or effort is null. These labels must match the Gemini UI; changing them does not unlock unavailable models. If selection cannot be confirmed, the extension stops instead of sending.
 
-After editing the file, reload the unpacked extension from `chrome://extensions` or `dia://extensions`. Open Extension options to see the generated URLs. Update the browser site-search entries if you change the account index or a shortcut keyword; model and connector display-name changes with unchanged keywords do not require new URLs. Existing installations upgrading from 0.3.x should copy the example to config.json before reloading. The original example keeps every old shortcut URL and model preference unchanged, including the stored token. Do not uninstall/reinstall the extension, which may reset the token.
+After editing the file, reload the unpacked extension from `chrome://extensions` or `dia://extensions`. Open Extension options to see the generated URLs. Update the browser site-search entries if you change the account index or a shortcut keyword; model and connector display-name changes with unchanged keywords do not require new URLs. Existing installations upgrading from 0.3.x should copy the example to config.json before reloading. Keep your existing local config.json when upgrading to preserve your custom shortcuts and model preferences. Do not uninstall/reinstall the extension, which may reset the token.
 
 Missing or invalid configuration disables new approvals and displays a setup error. No config file should contain credentials or endpoint URLs.
 

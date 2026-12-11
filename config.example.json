@@ -20,18 +20,6 @@
         "effort": "High",
         "effortSubtitle": "Extra thorough"
       }
-    },
-    "gg": {
-      "name": "Goldengoose",
-      "model": null
-    },
-    "ga": {
-      "name": "Agentbox",
-      "model": null
-    },
-    "go": {
-      "name": "Origo",
-      "model": null
     }
   }
 }
